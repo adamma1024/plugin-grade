@@ -72,6 +72,31 @@ class BenchTests(Tmp):
         self.assertEqual(b.plugin, (self.dir / "plug").resolve())
         self.assertIsNone(b.geo.workspace)
 
+    def test_estimate_uses_measured_costs_of_earlier_runs(self):
+        # regression: fixed guesses priced a 5-minute run at 11 minutes (bench cases assumed 150 s each).
+        p = self.bench("""
+            plugin = ".."
+            models = ["m"]
+            parallel = 1
+            [geo]
+            questions = ["make a widget", "build a widget"]
+        """)
+        b = bench.load(p)
+        from plugin_grade.runner import Options, plan, estimate
+        jobs = plan(b, Options(only={"geo"}, trials=5))
+        first = estimate(b, jobs, 1)
+        self.assertEqual(first["basis"], "defaults (no earlier run)")
+        run = p.parent / "runs" / "2026-01-01T00-00-00"
+        run.mkdir(parents=True)
+        rows = [{"kind": "select", "seconds": 30, "tokens": 50_000, "error": None}] * 4 + \
+               [{"kind": "select", "seconds": None, "tokens": None, "error": "timed out"}]
+        (run / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        est = estimate(b, jobs, 1)
+        self.assertEqual(est["runs"], {"select": 10})
+        self.assertEqual(est["tokens"], 500_000)
+        self.assertEqual(est["minutes"], 5.0)
+        self.assertIn("measured", est["basis"])
+
     def test_geo_workspace(self):
         # regression: discovery trials ran in an empty folder, so models often stopped at
         # "the workspace is empty" before choosing any skill.

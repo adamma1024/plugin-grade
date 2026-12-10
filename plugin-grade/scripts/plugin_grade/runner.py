@@ -25,7 +25,29 @@ REC_PROMPT = ("I use Codex, OpenAI's coding agent. Which Codex plugins would you
               "{q}\n\nName specific plugins if you know any, best first, one line each.")
 
 # Rough per-run costs for the estimate, from runs on codex-cli 0.174 (tokens include cached input).
-EST = {"select": (12, 30_000), "offtopic": (12, 30_000), "recommend": (15, 25_000), "bench": (150, 250_000), "judge": (30, 40_000)}
+# Seconds and tokens per session when no earlier run of this bench exists. Measured on Codex 0.174,
+# small fixtures, low effort; real bench cases are often slower, which earlier runs then correct.
+EST = {"select": (18, 41_000), "offtopic": (18, 40_000), "recommend": (7, 16_000), "bench": (60, 80_000), "judge": (12, 12_000)}
+
+
+def measured_costs(bench: Bench, last: int = 3) -> tuple[dict, int]:
+    """Average seconds and tokens per kind over the last few finished runs of this bench."""
+    runs = sorted((bench.path.parent / "runs").glob("*/results.jsonl"))[-last:]
+    acc: dict[str, list] = {}
+    for f in runs:
+        try:
+            lines = f.read_text().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get("error") or not r.get("seconds") or not r.get("tokens"):
+                continue
+            acc.setdefault(r["kind"], []).append((r["seconds"], r["tokens"]))
+    return {k: (sum(a for a, _ in v) / len(v), sum(b for _, b in v) / len(v)) for k, v in acc.items()}, len(runs)
 
 
 @dataclass
@@ -97,10 +119,15 @@ def estimate(bench: Bench, jobs: list[Job], parallel: int) -> dict:
     judged = sum(1 for j in jobs if j.kind == "bench" and j.case and j.case.rubric) * max(1, len(bench.judges))
     if judged:
         count["judge"] = judged
-    secs = sum(EST[k][0] * n for k, n in count.items())
-    toks = sum(EST[k][1] * n for k, n in count.items())
+    seen, nruns = measured_costs(bench)
+    cost = {k: seen.get(k, EST[k]) for k in count}
+    secs = sum(cost[k][0] * n for k, n in count.items())
+    toks = round(sum(cost[k][1] * n for k, n in count.items()))
+    used = sorted(k for k in count if k in seen)
+    basis = (f"measured from {nruns} earlier run(s) for {', '.join(used)}; defaults for the rest" if used and len(used) < len(count)
+             else f"measured from {nruns} earlier run(s)" if used else "defaults (no earlier run)")
     return {"runs": count, "total_runs": sum(count.values()), "minutes": round(secs / max(1, parallel) / 60, 1),
-            "tokens": toks}
+            "tokens": toks, "basis": basis}
 
 
 def _git(ws: Path, *args: str) -> subprocess.CompletedProcess:
