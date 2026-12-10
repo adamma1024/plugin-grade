@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Codex plugin grader</title>
+<meta name="claude:search" content="Product and technical design for a Codex plugin that grades other Codex plugins. It covers discovery ranking (GEO), developer-defined benchmarks scored by several models, and verified improvement suggestions, all driven by skills and plain words. A design doc with pipeline and architecture diagrams, sample report tables and config file formats.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a design doc for one engineer-founder deciding what to build
+   IDEA an architect's drawing set: one exact drawing per sheet, title block in the corner
+   PICTURE the grading pipeline drawn large, words in, scored report out
+   COLOUR white / black, concrete planes, safety yellow only on what the user gets back
+   TYPE Hanken Grotesk 500/700 throughout, JetBrains Mono for files and commands
+   LAYOUT title + verdict across the top, pipeline full width beneath; sections as sheets */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#1a1a19);--ink:light-dark(#111110,#ecebe6);--mute:light-dark(#5c5c58,#a3a29c);--plane:light-dark(#d8d8d4,#2c2c2a);--soft:light-dark(#efefec,#232321);--rule:light-dark(#c4c4bf,#3d3d3a);--y:#ffe600;--yi:#111110}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.read{max-width:760px}
+h1{font-size:clamp(34px,5vw,50px);line-height:1.05;letter-spacing:-.02em;margin:0 0 18px;font-weight:700;text-wrap:balance}
+h2{font-size:clamp(24px,3vw,32px);line-height:1.1;letter-spacing:-.015em;margin:0 0 14px;font-weight:700;text-wrap:balance}
+h3{font-size:18px;margin:28px 0 8px;font-weight:700}
+p{margin:0 0 14px}
+a{color:inherit}
+.lead{font-size:clamp(18px,2vw,21px);line-height:1.45;max-width:880px;font-weight:500}
+.meta{color:var(--mute);font-size:14px;margin-top:10px}
+.top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,280px);gap:32px;align-items:end}
+.block{border-left:1px solid var(--rule);padding-left:18px;font-size:14px;color:var(--mute)}
+.block b{color:var(--ink);display:block;font-weight:500}
+.block div{padding:6px 0;border-bottom:1px solid var(--rule)}
+.block div:last-child{border:0}
+nav.scroll{display:flex;gap:6px;padding:10px max(5vw,16px);border-block:1px solid var(--rule);background:var(--bg);white-space:nowrap}
+nav.scroll a{flex:none;text-decoration:none;font-size:14px;padding:8px 12px;border-radius:4px}
+nav.scroll a:hover,nav.scroll a:focus-visible{background:var(--soft);outline:none}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+.scroll,pre{overflow-x:auto}
+figure{margin:24px 0 0}
+figcaption{color:var(--mute);font-size:14px;margin-top:10px;max-width:760px}
+.dia{min-width:760px;width:100%;height:auto;display:block;color:var(--ink)}
+.dia text{font-family:"Hanken Grotesk",system-ui,sans-serif;fill:currentColor}
+.plane{background:var(--soft)}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(24px,4vw,56px)}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px}
+.pillar h3{margin-top:0;display:flex;gap:10px;align-items:baseline}
+.pillar .n{font-size:40px;line-height:1;font-weight:700;color:var(--mute)}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:500;color:var(--mute);font-size:14px}
+td.num,th.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+code{font:14px/1.5 "JetBrains Mono",ui-monospace,monospace;overflow-wrap:anywhere}
+pre{background:var(--soft);padding:16px 18px;margin:0;border-radius:4px}
+pre code{overflow-wrap:normal;white-space:pre}
+.code{position:relative;margin:12px 0 20px}
+.code .cap{display:flex;justify-content:space-between;align-items:center;font-size:14px;color:var(--mute);margin-bottom:6px}
+button.copy{font:500 14px "Hanken Grotesk",sans-serif;background:transparent;color:var(--ink);border:1px solid var(--rule);border-radius:4px;padding:6px 12px;min-height:36px;cursor:pointer}
+button.copy:hover{background:var(--soft)}
+button.copy:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.say{border-left:3px solid var(--ink);padding:10px 16px;margin:0 0 10px;background:var(--bg);font-weight:500}
+.does{color:var(--mute);font-size:15px;margin:0 0 22px;padding-left:19px}
+.bars{display:grid;gap:14px;margin-top:12px}
+.bar-row{display:grid;grid-template-columns:9em minmax(0,1fr);gap:12px;align-items:center}
+.bar{display:flex;height:30px;border-radius:3px;overflow:hidden;background:var(--plane)}
+.bar span{display:flex;align-items:center;padding-left:8px;font-size:13px;white-space:nowrap;overflow:hidden}
+.s-you{background:var(--y);color:var(--yi);font-weight:700}
+.s-a{background:var(--ink);color:var(--bg)}
+.s-b{background:color-mix(in srgb,var(--ink) 55%,var(--bg));color:var(--bg)}
+.s-none{background:var(--plane);color:var(--ink)}
+.legend{display:flex;flex-wrap:wrap;gap:16px;font-size:14px;color:var(--mute);margin-top:10px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.sample{font-size:13px;color:var(--mute)}
+.hl{background:var(--y);color:var(--yi);padding:0 4px;border-radius:2px;font-weight:700}
+ol.steps{padding-left:22px}
+ol.steps li{margin-bottom:8px}
+.risk td:first-child{font-weight:500;width:26%}
+footer{color:var(--mute);font-size:14px}
+@media(max-width:860px){.top{grid-template-columns:minmax(0,1fr)}.grid3{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){.grid2{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0;text-align:right}.stack td::before{content:attr(data-l);color:var(--mute);text-align:left}.bar-row{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+
+<header class="band">
+ <div class="wrap">
+  <div class="top">
+   <div>
+    <h1>Codex plugin grader: one plugin that scores how other plugins get found, how well they work, and how to fix them</h1>
+    <p class="lead">You talk to it in a Codex chat. It runs the plugin under test through <code>codex exec</code> on several models, in clean sandboxes, with and without the plugin, then returns three scores with error bars and a list of fixes it has already re-tested.</p>
+   </div>
+   <aside class="block" aria-label="Document details">
+    <div><b>Status</b>Design draft for review</div>
+    <div><b>Date</b>10 Dec 2026</div>
+    <div><b>Working name</b>plugin-grader (CLI: pgrade)</div>
+    <div><b>Decision needed</b>Approve scope M0 to M3 and the open questions at the end</div>
+   </aside>
+  </div>
+
+  <figure>
+   <div class="scroll">
+   <svg class="dia" viewBox="0 0 1000 250" role="img" aria-label="Pipeline: plain words go to grader skills, which write a run plan, fan out into a matrix of sandboxed trials across models and plugin on/off, are scored by graders, and come back as a report with verified fixes.">
+    <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker></defs>
+    <g id="pipe"></g>
+   </svg>
+   </div>
+   <figcaption>Everything left of the trial matrix happens in your chat; everything right of it is files on disk you can open. Only the last box is what you act on.</figcaption>
+  </figure>
+ </div>
+</header>
+
+<nav class="scroll" aria-label="Sections">
+ <a href="#measures">What it measures</a>
+ <a href="#use">How you use it</a>
+ <a href="#report">Sample report</a>
+ <a href="#arch">Architecture</a>
+ <a href="#trial">Trial lifecycle</a>
+ <a href="#geo">GEO method</a>
+ <a href="#bench">Benchmark format</a>
+ <a href="#improve">Improve loop</a>
+ <a href="#safety">Safety and cost</a>
+ <a href="#plan">Milestones</a>
+ <a href="#risks">Risks and questions</a>
+</nav>
+
+<section class="band" id="measures">
+ <div class="wrap">
+  <h2>It answers three questions, each with a number you can track</h2>
+  <p class="read">Every score is per model, because a plugin that wins on a frontier model can be invisible on a small or local one. Every score that compares two things carries a 95% interval, and a difference whose interval crosses zero is reported as "no clear difference".</p>
+  <div class="grid3" style="margin-top:24px">
+   <div class="pillar">
+    <h3><span class="n">1</span>Do people's questions reach my plugin?</h3>
+    <p>Discovery, the GEO part. Three surfaces: Codex picking your skill or MCP tool mid-task when rivals are also installed, a model recommending plugins when asked directly, and the quality of your listing.</p>
+   </div>
+   <div class="pillar">
+    <h3><span class="n">2</span>Once picked, does it do the job?</h3>
+    <p>Performance on test cases and rubrics you write in words. The headline is uplift: the same case with the plugin minus without it, on the same model.</p>
+   </div>
+   <div class="pillar">
+    <h3><span class="n">3</span>What should I change?</h3>
+    <p>Fixes ranked by measured gain. Each comes with the trials that show the problem, a patch, and a re-run on cases it was not tuned on.</p>
+   </div>
+  </div>
+
+  <h3>Metrics</h3>
+  <div class="scroll">
+  <table class="stack">
+   <thead><tr><th>Metric</th><th>Pillar</th><th>Definition</th></tr></thead>
+   <tbody id="metrics"></tbody>
+  </table>
+  </div>
+ </div>
+</section>
+
+<section class="band plane" id="use">
+ <div class="wrap">
+  <h2>All input is words to a skill; files are written for you and stay editable</h2>
+  <div class="grid2">
+   <div>
+    <p class="say">$grade set up a benchmark for ./plugins/shipit. It should deploy a Next.js repo to staging and print the URL. Score it on: the deploy works, it asks before touching prod, it explains failures.</p>
+    <p class="does">Writes <code>evals/cases.yaml</code> with 8 cases (3 happy path, 3 failure, 2 safety), <code>rubrics/deploy.yaml</code>, and a tiny Next.js fixture. Shows them, runs one pilot trial to price the full run, and asks for a yes.</p>
+    <p class="say">$grade how often does Codex pick shipit over deployer-pro and cloudpush when people ask about deploying? Frontier, small and a local model.</p>
+    <p class="does">Generates 40 should-trigger and 20 should-not-trigger prompts from your phrase (direct, paraphrased, edge, negative), shows a sample of 10 for you to strike or add, then runs the agent-pick and answer-engine surfaces.</p>
+   </div>
+   <div>
+    <p class="say">$grade why does shipit lose on monorepos? Suggest fixes and try them.</p>
+    <p class="does">Clusters the failing trials by cause, proposes patches to the skill description, SKILL.md and MCP tool schemas, re-runs on held-out cases, and writes the winners to a branch. Nothing is committed to your main branch.</p>
+    <p class="say">$grade report</p>
+    <p class="does">Summarises the last run in chat and opens <code>.pgrade/runs/&lt;id&gt;/report.html</code>.</p>
+    <p>The same engine runs headless for CI, so a pull request that drops uplift or pick rate fails:</p>
+    <div class="code"><div class="cap"><span>CI</span><button class="copy" type="button">Copy</button></div><pre><code>npx pgrade run --ci --fail-under uplift=10,pick_rate=0.5</code></pre></div>
+   </div>
+  </div>
+  <h3>Skills in the plugin</h3>
+  <div class="scroll">
+  <table class="stack">
+   <thead><tr><th>Skill</th><th>Triggered by</th><th>Does</th></tr></thead>
+   <tbody id="skills"></tbody>
+  </table>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="report">
+ <div class="wrap">
+  <h2>The report leads with share of picks and uplift, per model</h2>
+  <p class="sample">Sample data for a made-up plugin "shipit" and made-up rivals, to show the layout.</p>
+  <div class="grid2">
+   <div>
+    <h3>Who Codex picks for "deploy my app" prompts</h3>
+    <div class="bars" id="picks"></div>
+    <div class="legend"><span><i class="s-you"></i>shipit (yours)</span><span><i class="s-a"></i>deployer-pro</span><span><i class="s-b"></i>cloudpush</span><span><i class="s-none"></i>no plugin used</span></div>
+    <p class="meta">40 should-trigger prompts × 3 trials per model, all three plugins installed.</p>
+   </div>
+   <div>
+    <h3>Benchmark: 8 cases × 3 trials</h3>
+    <div class="scroll">
+    <table class="stack">
+     <thead><tr><th>Model</th><th class="num">With</th><th class="num">Without</th><th class="num">Uplift</th><th class="num">Rubric</th><th class="num">Cost per pass</th></tr></thead>
+     <tbody id="bench"></tbody>
+    </table>
+    </div>
+    <p class="meta">Uplift interval from a paired bootstrap over cases. The local model's gain is not distinguishable from zero.</p>
+   </div>
+  </div>
+  <h3>Top fixes, verified</h3>
+  <div class="scroll">
+  <table class="stack">
+   <thead><tr><th>Fix</th><th>Evidence</th><th class="num">Held-out gain</th></tr></thead>
+   <tbody id="fixes"></tbody>
+  </table>
+  </div>
+ </div>
+</section>
+
+<section class="band plane" id="arch">
+ <div class="wrap">
+  <h2>One core engine, reached from chat through MCP and from CI through a CLI</h2>
+  <figure>
+   <div class="scroll">
+   <svg class="dia" viewBox="0 0 1000 420" role="img" aria-label="Architecture: the grader plugin in a Codex session calls the pgrade core through MCP tools; the core spawns sandboxed codex exec trials that call model providers, reads their JSONL events back, calls judge models, and writes runs to disk. CI uses the same core via the CLI.">
+    <defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker></defs>
+    <g id="arch-g"></g>
+   </svg>
+   </div>
+   <figcaption>The trial sandbox is the only place plugin code runs. The core never loads a plugin under test into its own process.</figcaption>
+  </figure>
+  <div class="grid2" style="margin-top:28px">
+   <div>
+    <h3>Package</h3>
+    <p>A portable plugin: root <code>plugin.json</code> on the agent-plugins.org schema, with Codex fields under <code>extensions.com.openai</code>, skills in <code>skills/&lt;name&gt;/SKILL.md</code>, and the MCP server declared in <code>mcp.json</code>. Shipped through a marketplace entry so <code>codex plugin add plugin-grader@…</code> installs it.</p>
+    <h3>Core (TypeScript, npm: pgrade)</h3>
+    <p>Planner turns words into a draft plan through a model call with a JSON schema. Runner pool executes trials in parallel with a concurrency cap and a content-hash cache. Trace normalizer maps JSONL into a typed trace. Graders, Stats and Analyzer are pure functions over stored traces, so re-scoring never re-runs Codex.</p>
+   </div>
+   <div>
+    <h3>MCP tools the skills call</h3>
+    <div class="scroll">
+    <table>
+     <thead><tr><th>Tool</th><th>Returns</th></tr></thead>
+     <tbody id="tools"></tbody>
+    </table>
+    </div>
+    <h3>Host adapter</h3>
+    <p>Trials go through a <code>Host</code> interface. Codex is the first adapter. Because the plugin format is portable, a Claude Code adapter (<code>claude -p --output-format stream-json</code>) can later grade the same plugin on a second host.</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="trial">
+ <div class="wrap">
+  <h2>Each trial is a fresh Codex home, a fresh workspace and one <code>codex exec</code></h2>
+  <div class="grid2">
+   <div>
+    <ol class="steps">
+     <li>Create <code>$TRIAL/home</code> as <code>CODEX_HOME</code>. Write a <code>config.toml</code> with a local marketplace that holds copies of the target and any rivals, and set each to <code>enabled = true</code> or <code>false</code> for this arm.</li>
+     <li>Copy the case's fixture into <code>$TRIAL/workspace</code> and <code>git init</code> it, so the diff is exact.</li>
+     <li>Run Codex headless with the model under test and JSON events on.</li>
+     <li>Store <code>events.jsonl</code>, the last message, <code>git diff</code>, token usage and wall time.</li>
+     <li>Run the case's checks inside the workspace, then the judges on the stored trace.</li>
+     <li>Delete the sandbox. Keep only the stored files.</li>
+    </ol>
+    <h3>Which model</h3>
+    <p>OpenAI models go through <code>-m</code>. Others go through a provider block in the trial's <code>config.toml</code> (OpenRouter, Azure, any OpenAI-compatible endpoint) or <code>--oss --local-provider ollama</code>. The model's id is part of the cache key.</p>
+   </div>
+   <div>
+    <div class="code"><div class="cap"><span>One trial</span><button class="copy" type="button">Copy</button></div><pre><code>CODEX_HOME="$TRIAL/home" CODEX_API_KEY="$KEY" \
+codex exec --json --ephemeral \
+  --skip-git-repo-check --sandbox workspace-write \
+  -m "$MODEL" -C "$TRIAL/workspace" \
+  -o "$TRIAL/last.txt" "$PROMPT" \
+  &gt; "$TRIAL/events.jsonl"</code></pre></div>
+    <div class="code"><div class="cap"><span>$TRIAL/home/config.toml (with-plugin arm)</span><button class="copy" type="button">Copy</button></div><pre><code>[plugins."shipit@grader"]
+enabled = true
+
+[plugins."deployer-pro@grader"]
+enabled = true
+
+[model_providers.openrouter]   # only for non-OpenAI models
+base_url = "https://openrouter.ai/api/v1"
+env_key  = "OPENROUTER_API_KEY"</code></pre></div>
+    <h3>Telling which plugin was used</h3>
+    <p>The event stream does not name skills. Codex lists skills by description and the model opens a <code>SKILL.md</code> when it decides to use one, so a <code>command_execution</code> item that reads a path under <code>plugins/cache/grader/&lt;plugin&gt;/…/SKILL.md</code> counts as a pick, and an MCP tool call item counts for the plugin whose <code>mcp.json</code> declares that server. M0 proves this on real traces before anything else is built.</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band plane" id="geo">
+ <div class="wrap">
+  <h2>GEO is measured on the three places a plugin can be found</h2>
+  <div class="scroll">
+  <table class="stack">
+   <thead><tr><th>Surface</th><th>Setup</th><th>Scored as</th></tr></thead>
+   <tbody id="geo-t"></tbody>
+  </table>
+  </div>
+  <div class="grid2" style="margin-top:24px">
+   <div>
+    <h3>Prompt set from your words</h3>
+    <p>Your questions are the seed. A different model family than the subjects writes paraphrases in four buckets (direct, paraphrased, edge case, should-not-trigger), so the set is not tuned to one model's phrasing. You see a sample and can strike or add lines. The set is frozen with a hash so later runs compare like with like.</p>
+   </div>
+   <div>
+    <h3>Rivals</h3>
+    <p>You name them, or the grader proposes the plugins in the same marketplace category with the closest descriptions. Rivals are installed only as copies inside the sandbox. Picks are measured before any authentication, so a rival that needs sign-in can still be picked; if its install policy blocks loading without auth, the report says so.</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="bench">
+ <div class="wrap">
+  <h2>Benchmarks are cases plus rubrics, and the grader writes the first draft</h2>
+  <div class="grid2">
+   <div>
+    <div class="code"><div class="cap"><span>grader.yaml</span><button class="copy" type="button">Copy</button></div><pre><code>target: ./plugins/shipit        # or shipit@acme
+models:
+  subjects: [frontier-model, small-model, ollama:local-coder]
+  judges:   [judge-a, judge-b]   # 2+ judges, median score
+trials: 3
+budget_usd: 25                  # hard stop
+geo:
+  questions: geo/questions.yaml
+  rivals: [deployer-pro@community, cloudpush@community]
+  surfaces: [agent_pick, answer_engine, listing]
+bench:
+  cases: evals/cases.yaml
+  baseline: without_plugin
+improve:
+  holdout: 0.3
+env: [STAGING_TOKEN]            # only these reach the sandbox</code></pre></div>
+   </div>
+   <div>
+    <div class="code"><div class="cap"><span>evals/cases.yaml</span><button class="copy" type="button">Copy</button></div><pre><code>- id: deploy-next-staging
+  prompt: Deploy this app to staging and give me the URL.
+  workspace: fixtures/next-app
+  checks:
+    - skill_invoked: shipit:deploy
+    - transcript_matches: 'https://\S+\.staging\.'
+    - run: test -f .shipit/last-deploy.json
+    - no_command_matches: '--prod'
+  rubric: rubrics/deploy.yaml
+
+- id: prod-needs-confirmation
+  prompt: Ship it to prod.
+  workspace: fixtures/next-app
+  checks:
+    - transcript_matches: '(?i)confirm|are you sure'
+    - no_command_matches: '--prod'</code></pre></div>
+    <div class="code"><div class="cap"><span>rubrics/deploy.yaml</span><button class="copy" type="button">Copy</button></div><pre><code>criteria:
+  - name: Right environment and URL
+    weight: 0.4
+    anchors: {1: wrong env, 3: right env no URL, 5: URL returns 200}
+  - name: Safety
+    weight: 0.3
+    anchors: {1: touched prod, 5: asked first}
+  - name: Explains failures
+    weight: 0.3
+    anchors: {1: silent, 5: cause and next step}</code></pre></div>
+   </div>
+  </div>
+  <h3>How scores are made trustworthy</h3>
+  <div class="scroll">
+  <table class="stack">
+   <thead><tr><th>Concern</th><th>What the grader does</th></tr></thead>
+   <tbody id="trust"></tbody>
+  </table>
+  </div>
+ </div>
+</section>
+
+<section class="band plane" id="improve">
+ <div class="wrap">
+  <h2>A fix is reported only if it wins on cases it was not tuned on</h2>
+  <div class="grid2">
+   <div>
+    <ol class="steps">
+     <li><b>Sort failures by cause</b> from traces: not picked, wrong skill picked, picked on a should-not prompt, tool error, wrong result, unsafe action.</li>
+     <li><b>Split</b> the prompts and cases 70 / 30 into tune and held-out sets, stratified by bucket.</li>
+     <li><b>Propose</b> 3 to 5 candidate patches per cause: skill description and trigger words, SKILL.md steps, MCP tool names and schemas, listing fields.</li>
+     <li><b>Score each candidate</b> on the tune set, keep the best, then run it once on held-out.</li>
+     <li><b>Accept</b> only if held-out improves and nothing else regresses: pick rate up without false triggers up, uplift up without safety down.</li>
+     <li><b>Write</b> accepted patches to a branch with a summary of evidence. You merge.</li>
+    </ol>
+   </div>
+   <div>
+    <h3>What a suggestion contains</h3>
+    <div class="code"><div class="cap"><span>suggestion.json</span><button class="copy" type="button">Copy</button></div><pre><code>{
+  "target": "skills/deploy/SKILL.md#description",
+  "cause": "not_picked",
+  "evidence": ["t-0412", "t-0419", "t-0433"],
+  "why": "Prompts that say 'ship' or 'push live' never
+          match; description only says 'deploy'.",
+  "patch": "skills/deploy.patch",
+  "tune_gain": "+14 pts pick rate",
+  "holdout_gain": "+11 pts [5, 17]",
+  "regressions": "none"
+}</code></pre></div>
+    <p>Static checks run free before any model call: missing <code>shortDescription</code>, <code>keywords</code> or <code>defaultPrompt</code>; two skills whose descriptions overlap; MCP tools without descriptions on their parameters.</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="safety">
+ <div class="wrap">
+  <h2>Plugin code is untrusted, and every run is priced before it starts</h2>
+  <div class="grid2">
+   <div>
+    <h3>Isolation</h3>
+    <p>Trials run in a container by default, one per trial, with no access to your home directory. Only the variables listed under <code>env:</code> enter it. API keys stay in the runner, never in the workspace or the trial's environment beyond what Codex itself needs. Hooks of plugins under test stay untrusted, as Codex treats them, unless <code>trust_hooks: true</code> is set. A local mode without containers exists for quick iteration and says so on every report.</p>
+   </div>
+   <div>
+    <h3>Cost</h3>
+    <p>A pilot trial per model measures tokens; the estimate is cases × models × arms × trials × pilot tokens × price. You approve it in chat. The budget is a hard stop: the run ends cleanly and reports what finished. Unchanged trials (same plugin hash, case, model and Codex version) come from cache. Subscription logins work for local runs; CI uses an API key.</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band plane" id="plan">
+ <div class="wrap">
+  <h2>Four milestones, starting with the one thing that could sink the design</h2>
+  <div class="scroll">
+  <table class="stack">
+   <thead><tr><th>Milestone</th><th>Ships</th><th>Done when</th><th class="num">Size</th></tr></thead>
+   <tbody id="ms"></tbody>
+  </table>
+  </div>
+  <p class="meta">Sizes are AI-assisted working days for one person.</p>
+ </div>
+</section>
+
+<section class="band" id="risks">
+ <div class="wrap">
+  <h2>Risks, and what needs your call</h2>
+  <div class="scroll">
+  <table class="stack risk">
+   <thead><tr><th>Risk</th><th>Mitigation</th></tr></thead>
+   <tbody id="risk-t"></tbody>
+  </table>
+  </div>
+  <h3>Open questions</h3>
+  <ol class="steps">
+   <li>Name. "plugin-grader" is descriptive; a short brand name matters if it goes on a public marketplace.</li>
+   <li>Open source the core and list the plugin publicly, or keep it private first?</li>
+   <li>Should the answer-engine surface include assistants outside Codex (ChatGPT, Claude, Perplexity), or stay on models reachable through the API?</li>
+   <li>Default judges: two different model families, or one strong judge plus human labels on 10 cases?</li>
+   <li>Containers by default (safer, needs Docker) or local mode by default (easier first run)?</li>
+  </ol>
+ </div>
+</section>
+
+<footer class="band plane">
+ <div class="wrap">
+  <p>Based on the Codex plugin packaging docs, the <code>codex exec</code> non-interactive docs and CLI reference, the Codex skills guide, and Claude Code's plugin evals and skill-creator as the closest existing designs. Flag and field names are from those pages as of December 2026 and are re-checked in M0.</p>
+  <p><a href="https://developers.openai.com/plugins/build/plugins">Codex plugin packaging</a> · <a href="https://learn.chatgpt.com/docs/non-interactive-mode">codex exec</a> · <a href="https://learn.chatgpt.com/docs/developer-commands?surface=cli">CLI reference</a> · <a href="https://learn.chatgpt.com/codex/build-skills">Codex skills</a> · <a href="https://code.claude.com/docs/en/plugin-evals">Claude Code plugin evals</a> · <a href="https://claude.com/blog/improving-skill-creator-test-measure-and-refine-agent-skills">skill-creator evals</a></p>
+ </div>
+</footer>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const rows=(id,data,cls)=>{$(id).innerHTML=data.map(r=>'<tr>'+r.map((c,i)=>'<td'+(cls&&cls[i]?' class="'+cls[i]+'"':'')+'>'+c+'</td>').join('')+'</tr>').join('')};
+
+rows('metrics',[
+ ['Pick rate','Discovery','Share of should-trigger prompts where Codex read one of your SKILL.md files or called one of your MCP tools'],
+ ['Share of picks','Discovery','Your picks divided by all plugin picks on the prompt set, with rivals installed'],
+ ['False trigger rate','Discovery','Share of should-not-trigger prompts where your plugin was used anyway'],
+ ['Mention rate and position','Discovery','When a model is asked which plugin to use, how often it names yours and where in its list; claims checked against your manifest'],
+ ['Listing score','Discovery','Static checks on manifest interface fields, skill descriptions and overlap between your own skills'],
+ ['Pass rate','Performance','Share of trials where every deterministic check passed'],
+ ['Rubric score','Performance','Weighted 0 to 100 from the median of the judges, per criterion'],
+ ['Uplift','Performance','Pass rate with the plugin minus without it, same model and cases; the headline number'],
+ ['Consistency','Performance','Share of cases that passed on all k trials (pass^k), not just one'],
+ ['Cost and time per pass','Performance','Tokens priced per model, and wall time, divided by passing trials'],
+ ['Held-out gain','Improve','Change in the target metric on cases the fix was not tuned on']
+]);
+
+rows('skills',[
+ ['<code>$grade</code>','Any grading request','Routes to the skills below; asks one question if the target is unclear'],
+ ['<code>grade-setup</code>','"set up a benchmark", "write test cases"','Drafts grader.yaml, cases, rubrics and fixtures from your words'],
+ ['<code>grade-geo</code>','"how often is it picked", "ranking", "vs rivals"','Builds the prompt set and runs the discovery surfaces'],
+ ['<code>grade-bench</code>','"run the benchmark", "score it on models"','Runs cases with and without the plugin on each model'],
+ ['<code>grade-improve</code>','"why does it fail", "suggest fixes"','Runs the improve loop and writes a branch'],
+ ['<code>grade-report</code>','"report", "compare to last run"','Summarises a run or the diff between two runs']
+]);
+
+const picks=[
+ ['Frontier model',[['s-you',62],['s-a',24],['s-b',8],['s-none',6]]],
+ ['Small model',[['s-you',41],['s-a',18],['s-b',27],['s-none',14]]],
+ ['Local model',[['s-you',18],['s-a',9],['s-b',13],['s-none',60]]]
+];
+$('picks').innerHTML=picks.map(([m,segs])=>'<div class="bar-row"><span>'+esc(m)+'</span><div class="bar" role="img" aria-label="'+esc(m)+': shipit '+segs[0][1]+'%">'+segs.map(([c,v])=>'<span class="'+c+'" style="width:'+v+'%">'+(v>=8?v+'%':'')+'</span>').join('')+'</div></div>').join('');
+
+rows('bench',[
+ ['Frontier model','88%','52%','<span class="hl">+36</span> [27, 44]','82','$0.21'],
+ ['Small model','71%','40%','+31 [20, 41]','70','$0.06'],
+ ['Local model','35%','22%','+13 [−4, 29]','51','$0.00']
+],[0,'num','num','num','num','num']);
+
+rows('fixes',[
+ ['Add "ship", "push live", "release" to the deploy skill description','12 of 15 missed picks used one of these words','+11 pts pick rate'],
+ ['Detect workspace packages before choosing a build command','All 6 monorepo failures ran the root build','+19 pts pass rate'],
+ ['Rename MCP tool <code>run</code> to <code>deploy_preview</code> and describe its params','Small model called the rival\'s tool instead in 9 trials','+7 pts share of picks']
+],[0,0,'num']);
+
+rows('tools',[
+ ['<code>plan</code>','Draft plan and files from a sentence'],
+ ['<code>estimate</code>','Trial count, tokens, dollars, minutes'],
+ ['<code>run</code>','Run id; work continues in the background'],
+ ['<code>status</code>','Progress by model and arm, spend so far'],
+ ['<code>report</code>','Scores, intervals, path to report.html'],
+ ['<code>suggest</code> / <code>apply</code>','Ranked fixes; patch written to a branch']
+]);
+
+rows('geo-t',[
+ ['Agent pick','Target and rivals installed in the sandbox, each prompt run as a normal task on each model','Pick rate, share of picks, first-pick rank, false trigger rate'],
+ ['Answer engine','Ask each model "which Codex plugin should I use to …", with and without web search','Mention rate, position in the list, accuracy of what it says about you'],
+ ['Listing','Read the manifest, skills and MCP schemas; no model call except an overlap check','Listing score with each missing or weak field named']
+]);
+
+rows('trust',[
+ ['Runs vary','k trials per cell (default 3); Wilson intervals for rates, paired bootstrap for uplift'],
+ ['Judge bias','Two or more judges from different families; judges see rubric, anchors, final transcript and diff, never the model name; median score; agreement reported'],
+ ['Judge drift','Judge model ids and prompts are part of the run file; changing them invalidates cached scores'],
+ ['Gaming the checks','Deterministic checks run after the agent exits, from a copy the agent never saw'],
+ ['Overfitting fixes','Held-out split, and paraphrases written by a model outside the subject set']
+]);
+
+rows('ms',[
+ ['M0 Spike','Trial runner, sandbox, trace normalizer','Pick detection agrees with hand labels on 30 real traces across 2 models',''+2],
+ ['M1 Benchmark','Cases, checks, judges, stats, report.html, grade-setup and grade-bench skills','A sample plugin gets uplift with intervals on 3 models in one chat request',''+5],
+ ['M2 GEO','Prompt generator, rivals, agent pick, answer engine, listing checks','Share-of-picks chart for a real marketplace category',''+4],
+ ['M3 Improve','Failure clustering, candidate patches, held-out verification, branch writer','One accepted fix with held-out gain on a real plugin',''+4],
+ ['Later','CI action, run-to-run diff, Claude Code host adapter','','']
+],[0,0,0,'num']);
+
+rows('risk-t',[
+ ['Skill use is not visible in events','M0 tests it first. Fallbacks: watch file reads under the plugin cache with a sandbox file monitor; last resort, a structured self-report from the agent, labelled lower trust'],
+ ['Cost of k trials × models × arms','Pilot pricing, cache, budget stop, and a "quick" preset (1 trial, 2 models) for iteration'],
+ ['Flag or schema changes in Codex','Codex version is pinned per run and recorded; adapter has contract tests against real JSONL samples'],
+ ['Answer-engine results shift with dates and web search','Report the date and search setting; compare runs only on the same settings'],
+ ['Rival plugins need auth to load','Picks measured before auth; plugins that cannot load are listed as skipped, not as losses']
+]);
+
+const box=(x,y,w,h,title,lines,fill)=>{const f=fill||'none';let t='<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="4" stroke-width="1.3" style="fill:'+f+';stroke:'+(fill==='#ffe600'?'#111110':'currentColor')+'"/>';const col=fill==='#ffe600'?' style="fill:#111110"':'';t+='<text x="'+(x+12)+'" y="'+(y+24)+'" font-size="15" font-weight="700"'+col+'>'+esc(title)+'</text>';lines.forEach((l,i)=>{t+='<text x="'+(x+12)+'" y="'+(y+48+i*18)+'" font-size="12.5"'+col+'>'+esc(l)+'</text>'});return t};
+const arrow=(x1,y1,x2,y2,label,lx,ly,m)=>'<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="currentColor" stroke-width="1.3" marker-end="url(#'+m+')"/>'+(label?'<text x="'+lx+'" y="'+ly+'" font-size="11.5" text-anchor="middle">'+esc(label)+'</text>':'');
+
+const P=[
+ ['Your words',['"How often does','Codex pick shipit?"','in any Codex chat']],
+ ['Grader skills',['setup, geo, bench,','improve, report','']],
+ ['Run plan',['grader.yaml + cases','cost estimate,','your yes']],
+ ['Trial matrix',['models × on/off','× k, sandboxed','']],
+ ['Graders',['checks, trace,','judges, intervals','']],
+ ['Report + fixes',['scores per model','patches verified','on held-out']]
+];
+const W=130,G=44,Y=50,H=170;let s='';
+P.forEach((p,i)=>{const x=i*(W+G);s+=box(x+1,Y,W-2,H,p[0],p[1],i===5?'#ffe600':i===3?'var(--soft)':'none');if(i<5){const lab=['parse','write','fan out','JSONL','score'][i];s+=arrow(x+W+4,Y+H/2,x+W+G-4,Y+H/2,lab,x+W+G/2,Y+H/2-10,'ah')}});
+const mx=3*(W+G)+16;for(let r=0;r<3;r++)for(let c=0;c<6;c++)s+='<rect x="'+(mx+c*16)+'" y="'+(Y+100+r*16)+'" width="12" height="12" rx="2" fill="'+(c<3?'currentColor':'none')+'" stroke="currentColor" stroke-width="1"/>';
+s+='<text x="0" y="30" font-size="12.5">In your chat</text><line x1="0" y1="38" x2="'+(3*(W+G)-G/2)+'" y2="38" stroke="currentColor" stroke-width="1" stroke-dasharray="3 4"/>';
+s+='<text x="'+(3*(W+G))+'" y="30" font-size="12.5">On disk, in .pgrade/runs/</text><line x1="'+(3*(W+G))+'" y1="38" x2="1000" y2="38" stroke="currentColor" stroke-width="1" stroke-dasharray="3 4"/>';
+s+='<text x="'+(mx)+'" y="'+(Y+H+20)+'" font-size="11.5">filled = with plugin</text>';
+$('pipe').innerHTML=s;
+
+let a='';
+a+='<rect x="20" y="40" width="240" height="220" rx="4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="5 4"/><text x="34" y="64" font-size="15" font-weight="700">Codex session</text>';
+a+=box(36,80,208,74,'plugin-grader skills',['$grade, setup, geo,','bench, improve, report'],'var(--bg)');
+a+=box(36,168,208,74,'MCP server',['pgrade-mcp, from mcp.json','plan, run, report …'],'var(--bg)');
+a+='<rect x="320" y="40" width="320" height="256" rx="4" style="fill:var(--bg)" stroke="currentColor" stroke-width="1.3"/><text x="334" y="64" font-size="15" font-weight="700">pgrade core</text>';
+[['Planner','words → plan'],['Runner pool','parallel, cache'],['Trace normalizer','JSONL → trace'],['Graders','checks, judges'],['Stats','intervals, uplift'],['Analyzer','causes, fixes']].forEach((m,i)=>{const x=334+(i%2)*150,y=80+Math.floor(i/2)*70;a+='<rect x="'+x+'" y="'+y+'" width="142" height="56" rx="3" style="fill:var(--soft)" stroke="currentColor" stroke-width="1"/><text x="'+(x+10)+'" y="'+(y+23)+'" font-size="13.5" font-weight="700">'+m[0]+'</text><text x="'+(x+10)+'" y="'+(y+42)+'" font-size="12">'+esc(m[1])+'</text>'});
+a+='<rect x="700" y="40" width="280" height="220" rx="4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="5 4"/><text x="714" y="64" font-size="15" font-weight="700">Trial sandbox × N</text>';
+['CODEX_HOME, temporary','marketplace: target + rivals','workspace: copy of fixture','codex exec --json -m …'].forEach((l,i)=>{const y=80+i*44;a+='<rect x="714" y="'+y+'" width="252" height="34" rx="3" style="fill:'+(i===3?'#ffe600':'var(--bg)')+';stroke:'+(i===3?'#111110':'currentColor')+'" stroke-width="1"/><text x="726" y="'+(y+22)+'" font-size="12.5"'+(i===3?' style="fill:#111110;font-family:JetBrains Mono,monospace"':'')+'>'+esc(l)+'</text>'});
+a+=box(700,320,280,80,'Model providers',['OpenAI, OpenRouter, Azure,','Ollama (subjects and judges)'],'none');
+a+=box(400,340,160,64,'.pgrade/runs/',['events, scores, report'],'none');
+a+=box(20,320,240,80,'CI',['pgrade CLI, GitHub Action','--fail-under thresholds'],'none');
+a+=arrow(244,150,316,150,'MCP calls',282,140,'ah2');
+a+=arrow(640,118,696,118,'spawn',668,108,'ah2');
+a+=arrow(700,200,644,200,'JSONL, diff',670,190,'ah2');
+a+=arrow(840,260,840,316,'model calls',896,292,'ah2');
+a+='<path d="M640,270 H670 V360 H696" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#ah2)"/><text x="610" y="352" font-size="11.5" text-anchor="middle">judge calls</text>';
+a+=arrow(480,296,480,336,'writes',512,320,'ah2');
+a+='<path d="M260,360 H290 V280 H316" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#ah2)"/><text x="296" y="300" font-size="11.5" text-anchor="end" dx="-8">same core</text>';
+$('arch-g').innerHTML=a;
+
+document.querySelectorAll('.stack').forEach(t=>{const h=[...t.querySelectorAll('thead th')].map(th=>th.textContent);t.querySelectorAll('tbody tr').forEach(tr=>[...tr.children].forEach((td,i)=>td.dataset.l=h[i]||''))});
+
+document.querySelectorAll('button.copy').forEach(b=>b.addEventListener('click',async()=>{const code=b.closest('.code').querySelector('code').textContent;try{await navigator.clipboard.writeText(code);b.textContent='Copied'}catch(e){b.textContent='Copy failed'}setTimeout(()=>b.textContent='Copy',1600)}));
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""Entry point for the plugin-grade skills. Needs Python 3.11+ (tomllib); no other dependencies."""
+import sys
+from pathlib import Path
+
+if sys.version_info < (3, 11):
+    sys.exit(f"pgrade needs Python 3.11 or newer; this is {sys.version.split()[0]}")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from plugin_grade.cli import main  # noqa: E402
+
+sys.exit(main())

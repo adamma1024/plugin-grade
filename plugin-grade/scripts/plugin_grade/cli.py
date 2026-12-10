@@ -1,0 +1,206 @@
+"""pgrade: the command line the plugin's skills drive."""
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from . import bench as bench_mod
+from . import evidence as evidence_mod
+from . import plugin as plugin_mod
+from . import report as report_mod
+from . import score as score_mod
+from .codexenv import AuthBridge, CodexError, feature_names, find_codex, isolation_flags
+from .runner import Options, Runner, estimate, plan
+
+EXIT_CONFIRM = 3
+
+
+def find_bench(arg: str | None) -> Path:
+    if arg:
+        return Path(arg).resolve()
+    here = Path.cwd().resolve()
+    for d in [here, *here.parents]:
+        cand = d / ".plugin-grade" / "bench.toml"
+        if cand.is_file():
+            return cand
+    raise bench_mod.BenchError("no .plugin-grade/bench.toml here or above. Run the grade-setup skill, or pass --bench PATH.")
+
+
+def find_run(bench_path: Path, ref: str) -> Path:
+    runs = bench_path.parent / "runs"
+    if ref == "latest":
+        dirs = sorted((d for d in runs.glob("*") if (d / "summary.json").exists()), key=lambda d: d.name)
+        if not dirs:
+            raise FileNotFoundError(f"no finished runs in {runs}")
+        return dirs[-1]
+    p = Path(ref)
+    if p.is_dir():
+        return p.resolve()
+    if (runs / ref).is_dir():
+        return runs / ref
+    tagged = sorted(d for d in runs.glob(f"*-{ref}") if (d / "summary.json").exists())
+    if tagged:
+        return tagged[-1]  # a tag names its latest run
+    raise FileNotFoundError(f"run '{ref}' not found in {runs} (give a run folder name, a tag, or 'latest')")
+
+
+def cmd_doctor(a) -> int:
+    print(f"python {sys.version.split()[0]}")
+    codex = find_codex()
+    ver = subprocess.run([codex, "--version"], capture_output=True, text=True).stdout.strip()
+    print(f"codex: {codex} ({ver})")
+    feats = feature_names(codex)
+    flags = isolation_flags(feats)
+    print("isolation flags: " + " ".join(flags))
+    for n in AuthBridge().preflight():
+        print("note: " + n)
+    print("auth: " + ("CODEX_API_KEY" if AuthBridge().api_key else f"ChatGPT login at {AuthBridge().source}"))
+    print("ok")
+    return 0
+
+
+def cmd_inspect(a) -> int:
+    p = plugin_mod.load(a.plugin)
+    print(json.dumps({"name": p.name, "version": p.version, "display_name": p.display_name, "description": p.description,
+                      "manifest": str(p.manifest_path), "mcp_servers": p.mcp_servers,
+                      "skills": [{"name": s.name, "description": s.description, "tokens": s.tokens, "path": str(s.path)} for s in p.skills]},
+                     indent=2))
+    return 0
+
+
+def _opts(a) -> Options:
+    only = set(a.only.split(",")) if getattr(a, "only", None) else {"geo", "rec", "bench"}
+    bad = only - {"geo", "rec", "bench"}
+    if bad:
+        raise bench_mod.BenchError(f"--only: unknown part(s) {sorted(bad)}; use geo, rec, bench")
+    return Options(only=only, models=a.models.split(",") if a.models else None, trials=a.trials,
+                   cases=a.cases.split(",") if a.cases else None, split=a.split,
+                   plugin=Path(a.plugin).resolve() if a.plugin else None, parallel=a.parallel, tag=a.tag or "", keep=a.keep)
+
+
+def cmd_validate(a) -> int:
+    b = bench_mod.load(find_bench(a.bench))
+    p = plugin_mod.load(b.plugin)
+    rivals = [plugin_mod.resolve_ref(r, b.root) for r in (b.geo.competitors if b.geo else [])]
+    print(f"ok: {b.path}")
+    print(f"plugin {p.name} {p.version}: {len(p.skills)} skill(s), {len(p.mcp_servers)} MCP server(s)")
+    print(f"models: {', '.join(m.raw for m in b.models)}; trials {b.trials}; judges: {', '.join(j.raw for j in b.judges) or 'none'}")
+    if b.geo:
+        hold = sum(1 for q in b.geo.questions if bench_mod.split_of(q, b.geo.holdout) == "holdout")
+        print(f"geo: {len(b.geo.questions)} questions ({hold} held out), {len(b.geo.off_topic)} off-topic, "
+              f"{len(b.geo.recommend) or min(3, len(b.geo.questions))} recommendation prompts, rivals: {', '.join(str(r) for r in rivals) or 'none'}")
+    for c in b.cases:
+        print(f"case {c.id}: {len(c.checks)} check(s), {len(c.rubric)} rubric line(s), workspace {c.workspace or '(empty)'}")
+    return 0
+
+
+def cmd_estimate(a) -> int:
+    b = bench_mod.load(find_bench(a.bench))
+    o = _opts(a)
+    jobs = plan(b, o)
+    print(json.dumps(estimate(b, jobs, o.parallel or b.parallel), indent=2))
+    return 0
+
+
+def cmd_run(a) -> int:
+    b = bench_mod.load(find_bench(a.bench))
+    o = _opts(a)
+    jobs = plan(b, o)
+    if not jobs:
+        print("nothing to run with these filters")
+        return 1
+    est = estimate(b, jobs, o.parallel or b.parallel)
+    if not a.yes:
+        print(json.dumps({"needs_confirmation": True, **est}, indent=2))
+        print("Show this estimate to the user. Re-run with --yes only after they agree.")
+        return EXIT_CONFIRM
+    r = Runner(b, find_codex(), o)
+    print(f"run {r.run_id}: {len(jobs)} trials -> {r.out}")
+    summary = r.run(jobs)
+    md, h = report_mod.write(r.out)
+    evidence_mod.write(r.out)
+    print(f"report: {md}\nhtml:   {h}")
+    print(md.read_text())
+    return 2 if summary["meta"].get("stopped") else 0
+
+
+def cmd_report(a) -> int:
+    run = find_run(find_bench(a.bench), a.run)
+    md, h = report_mod.write(run)
+    print(md.read_text())
+    print(f"html: {h}")
+    return 0
+
+
+def cmd_evidence(a) -> int:
+    run = find_run(find_bench(a.bench), a.run)
+    p = evidence_mod.write(run)
+    print(p.read_text())
+    return 0
+
+
+def cmd_compare(a) -> int:
+    bp = find_bench(a.bench)
+    ra, rb = find_run(bp, a.before), find_run(bp, a.after)
+    sa = json.loads((ra / "summary.json").read_text())
+    sb = json.loads((rb / "summary.json").read_text())
+    rows = score_mod.compare(sa, sb)
+    print(f"before {ra.name} ({sa['meta']['target_hash']}) -> after {rb.name} ({sb['meta']['target_hash']})")
+    print("| Model | Metric | Before | After | Change |\n|---|---|---|---|---|")
+    for r in rows:
+        print(f"| {r['model']} | {r['metric']} | {r['before']:.0f} | {r['after']:.0f} | {r['delta']:+.0f} |")
+    if not rows:
+        print("(no metric in common)")
+    return 0
+
+
+def cmd_runs(a) -> int:
+    runs = find_bench(a.bench).parent / "runs"
+    for d in sorted(runs.glob("*")):
+        if (d / "summary.json").exists():
+            m = json.loads((d / "summary.json").read_text())["meta"]
+            print(f"{d.name}  {m['target']} {m['target_hash']}  {m['jobs']} trials  {', '.join(m['models'])}")
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="pgrade", description="Grade a Codex plugin across models.")
+    ap.add_argument("--bench", help="path to bench.toml (default: .plugin-grade/bench.toml here or above)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("doctor", help="check Codex, isolation flags and login")
+    s = sub.add_parser("inspect", help="print a plugin's manifest, skills and MCP servers as JSON")
+    s.add_argument("plugin")
+    sub.add_parser("validate", help="check bench.toml")
+
+    def run_args(s):
+        s.add_argument("--only", help="comma list of geo,rec,bench")
+        s.add_argument("--models", help="comma list, a subset of bench models")
+        s.add_argument("--trials", type=int)
+        s.add_argument("--cases", help="comma list of case ids")
+        s.add_argument("--split", choices=["all", "train", "holdout"], default="all")
+        s.add_argument("--plugin", help="grade this plugin folder instead (a variant)")
+        s.add_argument("--parallel", type=int)
+        s.add_argument("--tag")
+        s.add_argument("--keep", action="store_true", help="keep sealed homes and workspaces for debugging")
+    run_args(sub.add_parser("estimate", help="count trials and estimate time and tokens"))
+    s = sub.add_parser("run", help="run the matrix (asks for --yes after showing the estimate)")
+    run_args(s)
+    s.add_argument("--yes", action="store_true")
+    for name in ("report", "evidence"):
+        s = sub.add_parser(name)
+        s.add_argument("run", nargs="?", default="latest")
+    s = sub.add_parser("compare")
+    s.add_argument("before")
+    s.add_argument("after", nargs="?", default="latest")
+    sub.add_parser("runs", help="list finished runs")
+    a = ap.parse_args(argv)
+    try:
+        return {"doctor": cmd_doctor, "inspect": cmd_inspect, "validate": cmd_validate, "estimate": cmd_estimate,
+                "run": cmd_run, "report": cmd_report, "evidence": cmd_evidence, "compare": cmd_compare,
+                "runs": cmd_runs}[a.cmd](a)
+    except (bench_mod.BenchError, plugin_mod.PluginError, CodexError, FileNotFoundError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1

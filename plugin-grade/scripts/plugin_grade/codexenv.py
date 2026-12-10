@@ -1,0 +1,276 @@
+"""Run Codex in a sealed environment.
+
+Each arm of a run gets its own HOME and CODEX_HOME. Only the plugins under test
+are installed there, from a private local marketplace named `pgrade`. Account
+connectors, cloud plugins, bundled skills, browser and computer use are turned
+off, so the model cannot touch real accounts and the only plugins it can choose
+are the ones we installed. Verified on codex-cli 0.174: without `--disable apps`
+a trial called the account's Sites connector and created a real site.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .bench import ModelSpec
+from .plugin import Plugin
+
+MARKET = "pgrade"
+
+# Feature flags that reach outside the sandbox or add rival plugins/skills.
+ISOLATION_DISABLE = (
+    "apps", "remote_plugin", "browser_use", "browser_use_external", "computer_use",
+    "image_generation", "in_app_browser", "multi_agent", "goals", "tool_suggest", "memories",
+)
+# These must be switchable, or the run is refused: they are the ones that leak.
+REQUIRED_DISABLE = ("apps", "remote_plugin")
+
+CANDIDATE_BINARIES = (
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+    "/Applications/Codex.app/Contents/Resources/codex",
+)
+
+
+class CodexError(RuntimeError):
+    pass
+
+
+def find_codex() -> str:
+    env = os.environ.get("PGRADE_CODEX")
+    if env:
+        if not os.access(env, os.X_OK):
+            raise CodexError(f"PGRADE_CODEX={env} is not an executable file")
+        return env
+    on_path = shutil.which("codex")
+    if on_path:
+        return on_path
+    for cand in CANDIDATE_BINARIES:
+        if os.access(cand, os.X_OK):
+            return cand
+    raise CodexError("Codex CLI not found. Install it, put `codex` on PATH, or set PGRADE_CODEX to its path.")
+
+
+def user_codex_home() -> Path:
+    return Path(os.environ.get("PGRADE_USER_CODEX_HOME", Path.home() / ".codex"))
+
+
+def feature_names(codex: str) -> set[str]:
+    try:
+        out = subprocess.run([codex, "features", "list"], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise CodexError(f"could not run `codex features list`: {e}") from e
+    return {line.split()[0] for line in out.splitlines() if line.strip()}
+
+
+def isolation_flags(features: set[str], web_search: bool = False) -> list[str]:
+    missing = [f for f in REQUIRED_DISABLE if f not in features]
+    if missing and features:
+        raise CodexError(
+            f"this Codex build has no feature flag {missing}; plugin-grade cannot seal trials from account "
+            "connectors, so it refuses to run. Update plugin-grade's ISOLATION_DISABLE for this version.")
+    flags: list[str] = []
+    for f in ISOLATION_DISABLE:
+        if not features or f in features:
+            flags += ["--disable", f]
+    flags += ["-c", "skills.bundled.enabled=false", "-c", 'approval_policy="never"']
+    flags += ["-c", 'web_search="live"' if web_search else 'web_search="disabled"']
+    return flags
+
+
+def _toml_value(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return str(v)
+    if isinstance(v, dict):
+        return "{ " + ", ".join(f"{json.dumps(k)} = {_toml_value(x)}" for k, x in v.items()) + " }"
+    if isinstance(v, list):
+        return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+    return json.dumps(str(v))
+
+
+def _last_refresh(text: str) -> datetime | None:
+    try:
+        raw = json.loads(text).get("last_refresh")
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")) if raw else None
+    except (ValueError, AttributeError):
+        return None
+
+
+class AuthBridge:
+    """Hands the user's Codex login to sealed homes and brings refreshed tokens back.
+
+    ChatGPT logins rotate refresh tokens. If a trial refreshes, the copy holds the
+    only valid token, so it is written back to the user's auth.json (only when that
+    file has not changed since we copied it). Copies are deleted afterwards.
+    """
+
+    def __init__(self, source_home: Path | None = None):
+        self.source = (source_home or user_codex_home()) / "auth.json"
+        self.api_key = bool(os.environ.get("CODEX_API_KEY"))
+        self.snapshot: str | None = None
+        self.copies: list[Path] = []
+
+    def preflight(self) -> list[str]:
+        if self.api_key:
+            return []
+        if not self.source.is_file():
+            raise CodexError(f"no Codex login at {self.source}. Run `codex login`, or set CODEX_API_KEY.")
+        notes = []
+        lr = _last_refresh(self.source.read_text())
+        if lr and (datetime.now(timezone.utc) - lr).days >= 6:
+            notes.append(f"Codex login last refreshed {lr:%Y-%m-%d}. Open Codex once before a long run so "
+                         "the token is fresh; plugin-grade will copy back any refresh that happens mid-run.")
+        return notes
+
+    def give(self, codex_home: Path) -> None:
+        if self.api_key:
+            return
+        text = self.source.read_text()
+        if self.snapshot is None:
+            self.snapshot = text
+        dest = codex_home / "auth.json"
+        dest.write_text(text)
+        os.chmod(dest, 0o600)
+        self.copies.append(dest)
+
+    def sync_back(self) -> list[str]:
+        notes = []
+        if self.api_key or self.snapshot is None:
+            return notes
+        best, best_lr = None, _last_refresh(self.snapshot)
+        for c in self.copies:
+            if not c.is_file():
+                continue
+            text = c.read_text()
+            lr = _last_refresh(text)
+            if text != self.snapshot and lr and (best_lr is None or lr > best_lr):
+                best, best_lr = text, lr
+        if best is not None:
+            current = self.source.read_text() if self.source.is_file() else ""
+            if current == self.snapshot:
+                tmp = self.source.with_suffix(".json.pgrade-tmp")
+                tmp.write_text(best)
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, self.source)
+                notes.append("Codex refreshed its login during the run; the new token was saved to your auth.json.")
+            else:
+                notes.append("Codex refreshed its login during the run, but your auth.json also changed; kept yours. "
+                             "If Codex asks you to log in again, run `codex login`.")
+        for c in self.copies:
+            try:
+                c.unlink()
+            except FileNotFoundError:
+                pass
+        self.copies.clear()
+        return notes
+
+
+@dataclass
+class ExecResult:
+    exit_code: int | None
+    timed_out: bool
+    seconds: float
+    stderr_tail: str
+
+
+class Home:
+    """A sealed HOME + CODEX_HOME with a fixed set of plugins installed."""
+
+    def __init__(self, root: Path, codex: str, plugins: list[Plugin], providers: dict, auth: AuthBridge):
+        self.root = root
+        self.codex = codex
+        self.plugins = plugins
+        self.providers = providers
+        self.auth = auth
+        self.home = root / "home"
+        self.codex_home = self.home / ".codex"
+        self.market = root / "market"
+
+    def env(self) -> dict:
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("CODEX_") or k in ("CODEX_API_KEY",)}
+        env["HOME"] = str(self.home)
+        env["CODEX_HOME"] = str(self.codex_home)
+        return env
+
+    def setup(self, base_flags: list[str]) -> None:
+        self.codex_home.mkdir(parents=True, exist_ok=True)
+        self.auth.give(self.codex_home)
+        lines = []
+        if self.plugins:
+            entries = []
+            for p in self.plugins:
+                dest = self.market / "plugins" / p.name
+                if dest.exists():
+                    shutil.rmtree(dest)
+                shutil.copytree(p.root, dest, ignore=shutil.ignore_patterns(".git", ".plugin-grade"))
+                entries.append({"name": p.name, "source": {"source": "local", "path": f"./plugins/{p.name}"},
+                                "policy": {"installation": "AVAILABLE", "authentication": "ON_USE"},
+                                "category": "Developer Tools"})
+            mj = self.market / ".agents" / "plugins" / "marketplace.json"
+            mj.parent.mkdir(parents=True, exist_ok=True)
+            mj.write_text(json.dumps({"name": MARKET, "plugins": entries}, indent=2))
+            lines += [f"[marketplaces.{MARKET}]", 'source_type = "local"', f"source = {json.dumps(str(self.market))}", ""]
+        for name, conf in self.providers.items():
+            lines.append(f"[model_providers.{name}]")
+            lines += [f"{k} = {_toml_value(v)}" for k, v in conf.items()]
+            lines.append("")
+        (self.codex_home / "config.toml").write_text("\n".join(lines))
+        for p in self.plugins:
+            r = subprocess.run([self.codex, "plugin", "add", f"{p.name}@{MARKET}", *base_flags],
+                               env=self.env(), capture_output=True, text=True, timeout=120)
+            if r.returncode != 0:
+                raise CodexError(f"installing {p.name} into the sealed home failed: {r.stderr.strip()[-500:]}")
+
+    def exec(self, model: ModelSpec, prompt: str, cwd: Path, sandbox: str, flags: list[str], out: Path,
+             timeout: int, network: bool = False, output_schema: Path | None = None,
+             last_message: Path | None = None) -> ExecResult:
+        args = [self.codex, "exec", "--json", "--ephemeral", "--skip-git-repo-check",
+                "-C", str(cwd), "-s", sandbox, "-m", model.model, *flags]
+        if model.effort:
+            args += ["-c", f'model_reasoning_effort="{model.effort}"']
+        if model.provider:
+            args += ["-c", f'model_provider="{model.provider}"']
+        if network and sandbox == "workspace-write":
+            args += ["-c", "sandbox_workspace_write.network_access=true"]
+        if output_schema:
+            args += ["--output-schema", str(output_schema)]
+        if last_message:
+            args += ["-o", str(last_message)]
+        args.append("-")  # prompt on stdin, so a prompt starting with '-' is safe
+        out.parent.mkdir(parents=True, exist_ok=True)
+        err_path = out.with_suffix(".stderr")
+        start = time.monotonic()
+        with open(out, "wb") as fo, open(err_path, "wb") as fe:
+            proc = subprocess.Popen(args, cwd=cwd, env=self.env(), stdin=subprocess.PIPE, stdout=fo, stderr=fe,
+                                    start_new_session=True)
+            try:
+                proc.stdin.write(prompt.encode())
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+            timed_out = False
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    proc.wait(timeout=10)
+                except (ProcessLookupError, subprocess.TimeoutExpired):
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    proc.wait()
+        tail = err_path.read_text(errors="replace")[-1500:] if err_path.exists() else ""
+        return ExecResult(proc.returncode, timed_out, time.monotonic() - start, tail)

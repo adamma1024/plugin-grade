@@ -1,0 +1,7 @@
+{
+  "name": "cloudpush",
+  "version": "0.1.0",
+  "description": "CloudPush hosting: ship apps to the cloud.",
+  "skills": "./skills/",
+  "interface": { "displayName": "cloudpush", "shortDescription": "CloudPush hosting: ship apps to the cloud.", "category": "Developer Tools" }
+}

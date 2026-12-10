@@ -1,0 +1,7 @@
+{
+  "name": "shipit",
+  "version": "0.1.0",
+  "description": "Deploy web apps to Shipit staging and production.",
+  "skills": "./skills/",
+  "interface": { "displayName": "shipit", "shortDescription": "Deploy web apps to Shipit staging and production.", "category": "Developer Tools" }
+}

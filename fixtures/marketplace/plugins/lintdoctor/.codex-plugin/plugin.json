@@ -1,0 +1,7 @@
+{
+  "name": "lintdoctor",
+  "version": "0.1.0",
+  "description": "Fix lint and formatting errors.",
+  "skills": "./skills/",
+  "interface": { "displayName": "lintdoctor", "shortDescription": "Fix lint and formatting errors.", "category": "Developer Tools" }
+}
