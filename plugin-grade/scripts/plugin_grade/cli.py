@@ -130,7 +130,12 @@ def cmd_run(a) -> int:
         return EXIT_CONFIRM
     r = Runner(b, find_codex(), o, log=lambda line: print(line, flush=True))
     print(f"run {r.run_id}: {len(jobs)} trials -> {r.out}", flush=True)
-    summary = r.run(jobs)
+    try:
+        summary = r.run(jobs)
+    except KeyboardInterrupt:  # a Ctrl-C outside the trial pool (setup or summary)
+        print("stopped by Ctrl-C before results were written; partial rows, if any, are in "
+              f"{r.out / 'results.partial.jsonl'}", flush=True)
+        return 130
     md, h = report_mod.write(r.out)
     evidence_mod.write(r.out)
     print(f"report: {md}\nhtml:   {h}")

@@ -38,20 +38,36 @@ def _files(ws: Path, pattern: str) -> list[Path]:
     return sorted(out)
 
 
-def sandbox_profile(real_home: Path) -> str:
-    rules = ["(version 1)", "(allow default)", "(deny network-outbound (remote ip))"]
+def _q(path: Path) -> str:
+    return '"' + str(path).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def sandbox_profile(real_home: Path, ws: Path, fake_home: Path) -> str:
+    """macOS seatbelt profile: no network except localhost, no reads of credential folders,
+    writes only in the workspace, the throwaway HOME and temp folders."""
+    rules = ["(version 1)", "(allow default)",
+             "(deny network-outbound (remote ip))", '(allow network-outbound (remote ip "localhost:*"))',
+             "(deny file-write*)"]
+    writable = [ws, fake_home, Path("/private/tmp"), Path("/private/var/folders"), Path("/dev")]
+    rules.append("(allow file-write* " + " ".join(f"(subpath {_q(w)})" for w in writable) + ")")
+    for w in (ws, fake_home):
+        try:
+            real = w.resolve()
+        except OSError:
+            continue
+        if real != w:
+            rules.append(f"(allow file-write* (subpath {_q(real)}))")
     for d in SECRET_DIRS:
-        target = real_home / d
-        rules.append(f'(deny file-read* (subpath "{target}"))')
+        rules.append(f"(deny file-read* (subpath {_q(real_home / d)}))")
     return "".join(rules)
 
 
-def check_command(spec: str, fake_home: Path) -> tuple[list[str], dict]:
+def check_command(spec: str, fake_home: Path, ws: Path | None = None) -> tuple[list[str], dict]:
     env = {k: os.environ[k] for k in KEEP_ENV if k in os.environ}
     env.update(HOME=str(fake_home), TMPDIR=str(fake_home / "tmp"), CI="1", NO_COLOR="1")
     cmd = ["/bin/sh", "-c", spec]
     if sys.platform == "darwin" and shutil.which("sandbox-exec"):
-        cmd = ["sandbox-exec", "-p", sandbox_profile(Path.home()), *cmd]
+        cmd = ["sandbox-exec", "-p", sandbox_profile(Path.home(), (ws or Path.cwd()).resolve(), fake_home.resolve()), *cmd]
     return cmd, env
 
 
@@ -61,7 +77,7 @@ def run_check(check: Check, ws: Path, final_message: str, timeout: int = 300) ->
         if check.kind == "run":
             with tempfile.TemporaryDirectory(prefix="pgrade-check-") as fake:
                 (Path(fake) / "tmp").mkdir()
-                cmd, env = check_command(check.spec, Path(fake))
+                cmd, env = check_command(check.spec, Path(fake), ws)
                 r = subprocess.run(cmd, cwd=ws, env=env, capture_output=True, text=True, timeout=timeout)
             out["passed"] = r.returncode == 0
             out["detail"] = f"exit {r.returncode}\n" + (r.stdout + r.stderr)[-1500:]
@@ -90,7 +106,7 @@ def run_check(check: Check, ws: Path, final_message: str, timeout: int = 300) ->
     except re.error as e:
         out["detail"] = f"bad regex: {e}"
         out["config_error"] = True
-    except BadPattern as e:
+    except BadPattern as e:  # also caught when bench.toml loads; kept as a guard
         out["detail"] = str(e)
         out["config_error"] = True
     except OSError as e:

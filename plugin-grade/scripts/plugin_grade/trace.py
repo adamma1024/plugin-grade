@@ -9,7 +9,7 @@ from pathlib import Path
 from .codexenv import MARKET
 
 FOREIGN = re.compile(r"/plugins/cache/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/")
-CACHE = f"/plugins/cache/{MARKET}"
+CACHE = f"plugins/cache/{MARKET}"
 
 
 def skill_reads(cmd: str, names) -> list[str]:
@@ -25,10 +25,16 @@ def skill_reads(cmd: str, names) -> list[str]:
     if not alt:
         return []
     rx = re.compile(r"(?:^|[\s/'\"=])(" + alt + r")/[^/\s'\"]+/skills/[^\s'\"]*SKILL\.md")
+    hits = [(m.start(), m.group(1)) for m in rx.finditer(cmd)]
+    # `cd .../pgrade/<plugin>[/<version>] && cat skills/x/SKILL.md`
+    cd = re.compile(r"\bcd\s+['\"]?[^\s'\";&|]*" + re.escape(CACHE) + r"/(" + alt + r")(?:/[^\s'\";&|]*)?['\"]?\s*(?:&&|;)")
+    for m in cd.finditer(cmd):
+        if re.search(r"(?:^|[\s/'\"])skills/[^\s'\"]*SKILL\.md", cmd[m.end():]):
+            hits.append((m.start(), m.group(1)))
     out = []
-    for m in rx.finditer(cmd):
-        if m.group(1) not in out:
-            out.append(m.group(1))
+    for _, name in sorted(hits):
+        if name not in out:
+            out.append(name)
     return out
 
 

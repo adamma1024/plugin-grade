@@ -122,11 +122,19 @@ PASS_ENV = ("PATH", "LANG", "TERM", "SHELL", "USER", "LOGNAME", "TMPDIR", "TZ", 
 
 _LIVE: set = set()
 _LIVE_LOCK = threading.Lock()
+_STOPPING = threading.Event()
 
 
-def kill_all() -> int:
-    """Stop every Codex session still running (each runs in its own process group). Returns how many."""
+def allow_new_sessions() -> None:
+    _STOPPING.clear()
+
+
+def kill_all(stopping: bool = True) -> int:
+    """Stop every Codex session still running (each runs in its own process group) and, by default,
+    refuse to start new ones until allow_new_sessions(). Returns how many were stopped."""
     with _LIVE_LOCK:
+        if stopping:
+            _STOPPING.set()
         procs = list(_LIVE)
     for proc in procs:
         try:
@@ -265,6 +273,7 @@ class ExecResult:
     timed_out: bool
     seconds: float
     stderr_tail: str
+    stopped: bool = False  # never started because the run was stopping
 
 
 class Home:
@@ -363,9 +372,11 @@ class Home:
         err_path = out.with_suffix(".stderr")
         start = time.monotonic()
         with open(out, "wb") as fo, open(err_path, "wb") as fe:
-            proc = subprocess.Popen(args, cwd=cwd, env=self.env(), stdin=subprocess.PIPE, stdout=fo, stderr=fe,
-                                    start_new_session=True)
-            with _LIVE_LOCK:
+            with _LIVE_LOCK:  # checked under the lock kill_all takes, so no session starts after a stop
+                if _STOPPING.is_set():
+                    return ExecResult(-1, False, 0.0, "not started: the run is stopping", stopped=True)
+                proc = subprocess.Popen(args, cwd=cwd, env=self.env(), stdin=subprocess.PIPE, stdout=fo, stderr=fe,
+                                        start_new_session=True)
                 _LIVE.add(proc)
             try:
                 proc.stdin.write(prompt.encode())

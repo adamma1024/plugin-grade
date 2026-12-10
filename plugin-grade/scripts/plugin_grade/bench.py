@@ -148,6 +148,15 @@ def _check(raw, where: str) -> Check:
             raise BenchError(f"{where}: {kind} needs {{ file = \"glob\", re = \"regex\" }}")
     elif not isinstance(spec, str) or not spec.strip():
         raise BenchError(f"{where}: {kind} needs a non-empty string")
+    pattern = spec["file"] if kind in ("grep", "not_grep") else spec if kind == "file_exists" else None
+    if pattern is not None and (Path(pattern).is_absolute() or ".." in Path(pattern).parts):
+        raise BenchError(f"{where}: {pattern!r} must be a relative path inside the workspace")
+    rx = spec["re"] if kind in ("grep", "not_grep") else spec if kind == "output_regex" else None
+    if rx is not None:
+        try:
+            re.compile(rx)
+        except re.error as e:
+            raise BenchError(f"{where}: bad regex {rx!r}: {e}") from e
     return Check(kind=kind, spec=spec)
 
 
@@ -279,7 +288,7 @@ def load(path: str | Path) -> Bench:
     if not isinstance(providers, dict):
         raise BenchError("[providers]: must be a table of tables")
     for name, prov in providers.items():
-        if not isinstance(prov, dict) or not all(isinstance(v, (str, int, float, bool)) for v in prov.values()):
+        if not isinstance(prov, dict) or not all(isinstance(v, (str, int, float, bool, dict, list)) for v in prov.values()):
             raise BenchError(f"providers.{name}: must be a table like [providers.{name}] with base_url = \"...\", env_key = \"...\"")
     for m in models + judges:
         if m.provider and m.provider not in providers:

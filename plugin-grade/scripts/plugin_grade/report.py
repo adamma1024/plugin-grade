@@ -47,6 +47,15 @@ def present_cols(summary: dict) -> list[tuple]:
     return [c for c in COLS if any(c[0] in m for m in summary["models"].values())]
 
 
+def errors_cell(r: dict) -> str:
+    """Errors are left out of scores; agent failures (timeouts, context overflow) count as 0."""
+    failed = r.get("failed") or {}
+    parts = [str(r.get("errors", 0))]
+    if any(failed.values()):
+        parts.append(", ".join(f"{n} timed out or out of context ({arm})" for arm, n in failed.items() if n))
+    return "; ".join(parts)
+
+
 def markdown(summary: dict) -> str:
     meta = summary["meta"]
     cols = present_cols(summary)
@@ -63,7 +72,7 @@ def markdown(summary: dict) -> str:
         cells = [fmt(k, r.get(k)) + (" ✗" if k in r.get("flags", []) else "") for k, _, _ in cols]
         tok = f"{r['tokens'] / 1000:.0f}k" if r.get("tokens") is not None else "–"
         sec = f"{r['seconds']:.0f}" if r.get("seconds") is not None else "–"
-        lines.append(f"| {m} | " + " | ".join(cells) + f" | {tok} | {sec} | {r['errors']} |")
+        lines.append(f"| {m} | " + " | ".join(cells) + f" | {tok} | {sec} | {errors_cell(r)} |")
     if summary.get("listing"):
         li = summary["listing"]
         lines += ["", f"## Listing: {li['score']}/100", "",
@@ -122,7 +131,7 @@ def html_report(summary: dict, advice_md: str | None = None) -> str:
     for m, r in summary["models"].items():
         tds = "".join(f"<td><span class={'bad' if k in r.get('flags', []) else ''}>{e(fmt(k, r.get(k)))}</span></td>" for k, _, _ in cols)
         tok = f"{r['tokens'] / 1000:.0f}k" if r.get("tokens") else "–"
-        out.append(f"<tr><td><b>{e(m)}</b></td>{tds}<td>{tok}</td><td>{r['errors']}</td></tr>")
+        out.append(f"<tr><td><b>{e(m)}</b></td>{tds}<td>{tok}</td><td>{e(errors_cell(r))}</td></tr>")
     out.append("</table></div>")
     if summary.get("listing"):
         li = summary["listing"]

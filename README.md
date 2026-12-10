@@ -69,18 +69,21 @@ judge call runs in its own copy of that template, so no session sees state left 
   deleted. With `CODEX_API_KEY`, nothing is copied.
 
 - `run` checks execute code the agent may have written (`npm test`, `pytest`). They get a throwaway
-  `HOME`, a scrubbed environment and, on macOS, `sandbox-exec` with no network and no read access to
-  `~/.codex`, `~/.ssh`, `~/.aws` and other credential folders. Sealed Codex sessions also get only the
+  `HOME`, a scrubbed environment and, on macOS, `sandbox-exec`: no network except localhost, writes
+  only in the workspace, the throwaway `HOME` and temp folders, and no reads of `~/.codex`, `~/.ssh`,
+  `~/.aws` and other credential folders. On Linux there is no such sandbox yet; checks still get the
+  throwaway `HOME` and scrubbed environment. Sealed Codex sessions also get only the
   environment variables Codex needs, not the user's shell secrets.
 - Known login tokens are redacted from traces, judge traces and diffs before they are written.
-- Ctrl-C cancels queued trials, stops running sessions, syncs the login back and keeps partial results.
+- Ctrl-C cancels queued trials, stops running sessions, refuses to start new ones, syncs the login
+  back and keeps partial results (cancelled trials are listed as skipped).
 
 ## What counts
 
-- A timeout counts against the plugin (score 0, not passed); Codex or account errors and isolation
+- A timeout or running out of context counts against the plugin (score 0, not passed); Codex or account errors and isolation
   problems are left out and listed. The report shows both.
-- Judges see the attempt with plugin names and plugin file paths masked, so they cannot tell the arms
-  apart.
+- Judges see the attempt with the target's name masked (outside URLs), rival names masked only as
+  `name:skill`, and commands that open plugin files left out, so they cannot tell the arms apart.
 - `pgrade compare` puts a 95% interval (Newcombe) on every rate change and says gain, tie or loss.
   The improvement skills report a fix only on a gain on held-out questions. See `docs/m3-description-ab.md`.
 

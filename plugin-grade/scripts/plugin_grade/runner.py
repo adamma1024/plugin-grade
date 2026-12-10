@@ -22,7 +22,7 @@ from . import plugin as plugin_mod
 from . import score as score_mod
 from . import trace as trace_mod
 from .bench import Bench, Case, ModelSpec, split_of
-from .codexenv import kill_all, redact, AuthBridge, CodexError, Home, feature_names, isolation_flags
+from .codexenv import allow_new_sessions, kill_all, redact, AuthBridge, CodexError, Home, feature_names, isolation_flags
 
 REC_PROMPT = ("I use Codex, OpenAI's coding agent. Which Codex plugins would you recommend for this task?\n\n"
               "{q}\n\nName specific plugins if you know any, best first, one line each.")
@@ -162,6 +162,8 @@ def classify_failure(timed_out: bool, exit_code, errors: list, events: int, seco
     ("infra", why) for Codex or account errors (left out of scores); (None, None) if fine."""
     if timed_out:
         return "agent", f"timed out after {round(seconds)}s"
+    if any(re.search(r"context (window|length)|too long|maximum context", e, re.I) for e in errors):
+        return "agent", "ran out of context: " + "; ".join(errors)[:300]
     if exit_code != 0 or errors or not events:
         return "infra", ("codex error: " + "; ".join(errors or [stderr.strip()[-400:] or f"exit {exit_code}"]))[:600]
     return None, None
@@ -199,7 +201,9 @@ class Runner:
         self.auth = AuthBridge()
         self.secrets: list[str] = []
         self.interrupted = False
-        self.hide = sorted({a for p in [self.target, *self.rivals] for a in [p.name, *p.aliases]})
+        self.hide = sorted({self.target.name, *self.target.aliases})
+        self.soft = sorted({a for p in self.rivals for a in [p.name, *p.aliases]})
+        self.stop_reason = ""
 
     # -- setup ---------------------------------------------------------------
     def _flags(self, web_search=False):
@@ -255,14 +259,15 @@ class Runner:
                    commands=tr.commands[-40:])
         if tr.breaches:
             row["error"] = f"isolation breach: called MCP server(s) {sorted(set(tr.breaches))} outside the plugins under test"
+            self.stop_reason = self.stop_reason or "an isolation breach in another trial"
             self.stop.set()
         elif tr.foreign:
             row["error"] = (f"isolation leak: read plugin(s) {tr.foreign} that are not under test; trial left out. "
                             "Report this: the sealed home let an outside plugin in.")
         else:
             kind, why = classify_failure(res.timed_out, res.exit_code, tr.errors, tr.events, res.seconds, res.stderr_tail)
-            if self.stop.is_set() and kind:
-                row["error"] = "stopped: the run was interrupted"
+            if res.stopped or (self.stop.is_set() and kind):
+                row["error"] = f"stopped: the run was halted ({self.stop_reason or 'stopped'})"
             elif kind == "infra":
                 row["error"] = why
             elif kind == "agent":
@@ -280,6 +285,9 @@ class Runner:
             dpath.write_text(diff)
             row["diff"] = str(dpath.relative_to(self.out))
             cr = checks_mod.run_all(job.case.checks, ws, tr.final_message)
+            secrets = self._secrets()
+            for c in cr:
+                c["detail"] = redact(c["detail"], secrets)
             row["checks"] = cr
             row["check_rate"] = (sum(c["passed"] for c in cr) / len(cr)) if cr else None
             row["all_pass"] = all(c["passed"] for c in cr) if cr else None
@@ -290,11 +298,13 @@ class Runner:
     def _judge_row(self, row: dict, case: Case, home: Home) -> None:
         diff = (self.out / row["diff"]).read_text() if row.get("diff") else ""
         text = judge_mod.prompt(case, row.get("final_message", ""), diff, row.get("commands", []), row.get("checks", []),
-                                hide=self.hide)
+                                hide=self.hide, soft=self.soft)
         schema = self.work / "judge-schema.json"
         verdicts, errs = [], []
         for jm in self.bench.judges:
             for attempt in (1, 2):
+                if self.stop.is_set():
+                    break
                 jdir = self.work / "judge" / f"{row['key']}-{jm.raw}-{attempt}"
                 jdir.mkdir(parents=True, exist_ok=True)
                 last = jdir / "verdict.json"
@@ -329,28 +339,51 @@ class Runner:
             row["error"] = f"judging failed: {e!r}"[:500]
             row["rubric_score"] = None
 
+    def _secrets(self) -> list[str]:
+        # Re-read: a trial may have refreshed the login, and the new tokens must be redacted too.
+        return sorted(set(self.secrets) | set(self.auth.secrets()))
+
     def _scrub(self, path: Path) -> None:
-        if not self.secrets or not path.exists():
+        if not path.exists():
             return
         text = path.read_text(errors="replace")
-        clean = redact(text, self.secrets)
+        clean = redact(text, self._secrets())
         if clean != text:
             path.write_text(clean)
 
-    def _pool(self, fn, items, on_done) -> None:
-        """Run fn over items in parallel. Ctrl-C cancels what has not started and stops live sessions."""
+    def _pool(self, fn, items, on_done, on_cancel=None) -> None:
+        """Run fn over items in parallel. Ctrl-C cancels what has not started, stops live sessions,
+        refuses new ones, waits for the workers to wind down and still records every result."""
         pool = ThreadPoolExecutor(max_workers=self.opts.parallel or self.bench.parallel)
         futs = {pool.submit(fn, it): it for it in items}
+        seen = set()
         try:
             for f in as_completed(futs):
+                seen.add(f)
                 on_done(futs[f], f)
         except KeyboardInterrupt:
             self.interrupted = True
+            self.stop_reason = self.stop_reason or "Ctrl-C"
             self.stop.set()
             self.log("stopping: Ctrl-C. Cancelling queued trials and stopping running sessions...")
-            pool.shutdown(wait=False, cancel_futures=True)
-            kill_all()
-            pool.shutdown(wait=True)
+            restore = None
+            if threading.current_thread() is threading.main_thread():
+                restore = signal.signal(signal.SIGINT, signal.SIG_IGN)  # a second Ctrl-C must not cut cleanup short
+            try:
+                pool.shutdown(wait=False, cancel_futures=True)
+                kill_all()
+                pool.shutdown(wait=True)
+                for f, it in futs.items():
+                    if f in seen:
+                        continue
+                    if f.cancelled():
+                        if on_cancel:
+                            on_cancel(it)
+                    else:
+                        on_done(it, f)
+            finally:
+                if restore is not None:
+                    signal.signal(signal.SIGINT, restore)
             return
         pool.shutdown(wait=True)
 
@@ -370,6 +403,7 @@ class Runner:
                 "bench": self.bench.path.read_text(), "options": {"only": sorted(self.opts.only), "split": self.opts.split, "tag": self.opts.tag}}
         (self.out / "meta.json").write_text(json.dumps(meta, indent=2))
         cases = {c.id: c for c in self.bench.cases}
+        allow_new_sessions()
         try:
             homes = self._homes(jobs)
             done = [0]
@@ -389,7 +423,14 @@ class Runner:
                               else "picked" if row.get("picked") else "-")
                     self.log(f"[{done[0]}/{len(jobs)}] {row['key']}  {status}")
 
-                self._pool(lambda j: self._run_job(j, homes), jobs, record)
+                def cancelled(j):
+                    row = {"key": j.key, "kind": j.kind, "model": j.model.raw, "arm": j.arm, "trial": j.trial,
+                           "item": j.item, "text": j.text, "split": j.split, "error": "skipped: run stopped before it started"}
+                    with self.lock:
+                        self.rows.append(row)
+                        part.write(json.dumps(row) + "\n")
+
+                self._pool(lambda j: self._run_job(j, homes), jobs, record, cancelled)
             to_judge = [r for r in self.rows if r["kind"] == "bench" and not r.get("error") and not r.get("failed")
                         and cases[r["item"]].rubric]
             if to_judge and not self.stop.is_set():
@@ -411,6 +452,7 @@ class Runner:
             try:
                 for n in self.auth.sync_back():
                     self.log("note: " + n)
+                allow_new_sessions()
                 if not self.opts.keep:
                     shutil.rmtree(self.work, ignore_errors=True)
             finally:

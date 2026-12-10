@@ -316,5 +316,105 @@ class InterruptTests(Tmp):
         self.assertFalse(r.work.exists())
 
 
+class ReReviewTests(Tmp):
+    """Second review pass (10 Dec 2026)."""
+
+    def test_stopping_blocks_new_sessions(self):
+        # regression: a trial already past the stop check started a fresh codex after Ctrl-C.
+        codexenv.kill_all(stopping=True)
+        try:
+            h = codexenv.Home(self.dir / "h", str(HERE / "fake_codex.py"), [], {}, codexenv.AuthBridge(self.dir))
+            (self.dir / "ws").mkdir()
+            res = h.exec(bench.ModelSpec.parse("m"), "hi", self.dir / "ws", "read-only", [], self.dir / "t.jsonl", 30)
+        finally:
+            codexenv.allow_new_sessions()
+        self.assertTrue(res.stopped)
+        self.assertFalse((self.dir / "t.jsonl").exists() and (self.dir / "t.jsonl").stat().st_size)
+
+    def test_check_sandbox_allows_localhost(self):
+        if not shutil.which("sandbox-exec"):
+            self.skipTest("needs sandbox-exec")
+        py = ("import socket,threading; s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen(1); "
+              "threading.Thread(target=s.accept,daemon=True).start(); "
+              "socket.create_connection(('127.0.0.1', s.getsockname()[1]), 3)")
+        out = checks.run_check(bench.Check("run", f'python3 -c "{py}"'), self.dir, "")
+        self.assertTrue(out["passed"], out["detail"])
+
+    def test_check_sandbox_blocks_writes_outside_the_workspace(self):
+        if not shutil.which("sandbox-exec"):
+            self.skipTest("needs sandbox-exec")
+        outside = Path.home() / ".pgrade-sandbox-probe"
+        ws = self.dir / "ws"
+        ws.mkdir()
+        try:
+            out = checks.run_check(bench.Check("run", f"touch '{outside}'"), ws, "")
+            self.assertFalse(out["passed"])
+            self.assertFalse(outside.exists())
+            ok = checks.run_check(bench.Check("run", "touch inside.txt && touch $HOME/x && touch $TMPDIR/y"), ws, "")
+            self.assertTrue(ok["passed"], ok["detail"])
+        finally:
+            outside.unlink(missing_ok=True)
+
+    def test_sandbox_profile_escapes_odd_paths(self):
+        prof = checks.sandbox_profile(Path('/Users/a"b\\c'), Path("/w s"), Path("/f"))
+        self.assertIn('a\\"b', prof)
+
+    def test_providers_may_have_table_values(self):
+        p = self.bench('''
+            plugin = ".."
+            models = ["m@azure"]
+            [geo]
+            questions = ["q"]
+            [providers.azure]
+            base_url = "https://x.openai.azure.com/openai"
+            env_key = "AZURE_KEY"
+            query_params = { api-version = "2025-04-01-preview" }
+        ''')
+        self.assertIn("query_params", bench.load(p).providers["azure"])
+
+    def test_rival_names_are_not_masked_in_urls_or_prose(self):
+        text = judge.blind("see https://github.com/x and the sites list; used shipit:deploy", ["shipit"], soft=["github", "sites"])
+        self.assertIn("https://github.com/x", text)
+        self.assertIn("the sites list", text)
+        self.assertNotIn("shipit", text)
+
+    def test_commands_reading_skill_files_are_dropped_for_the_judge(self):
+        cmds = [{"command": "cat /h/.codex/plugins/cache/pgrade/shipit/1/skills/deploy/SKILL.md", "exit_code": 0},
+                {"command": "ls", "exit_code": 0}]
+        case = bench.Case("c", "p", None, [], [bench.Criterion("a", "x", 1)], 60)
+        text = judge.prompt(case, "r", "", cmds, [], hide=["shipit"])
+        self.assertNotIn("skill file", text)
+        self.assertNotIn("SKILL.md", text)
+        self.assertIn("$ ls", text)
+
+    def test_relative_skill_reads_after_cd(self):
+        info = {"shipit": {"skills": ["x"], "mcp": []}}
+        for c in ["cd /h/.codex/plugins/cache/pgrade/shipit/0.1.0 && cat skills/x/SKILL.md",
+                  "cd ~/.codex && sed -n 1,200p plugins/cache/pgrade/shipit/0.1.0/skills/x/SKILL.md"]:
+            with self.subTest(c=c):
+                self.assertEqual(trace.parse([cmd(c)], info).picks, ["shipit"])
+
+    def test_context_overflow_counts_against_the_plugin(self):
+        kind, _ = runner.classify_failure(False, 1, ["context window exceeded: input is too long"], 30, 50)
+        self.assertEqual(kind, "agent")
+
+    def test_bad_regex_or_pattern_rejected_at_load(self):
+        for chk in ['grep = { file = "*.md", re = "(" }', 'file_exists = "/etc/hosts"', 'output_regex = "["']:
+            with self.subTest(chk=chk):
+                shutil.rmtree(self.dir / "plug", ignore_errors=True)
+                p = self.bench(f'plugin = ".."\nmodels = ["m"]\n[[cases]]\nid = "c"\nprompt = "p"\n[[cases.checks]]\n{chk}\n')
+                with self.assertRaises(bench.BenchError):
+                    bench.load(p)
+
+    def test_report_shows_timeouts(self):
+        from plugin_grade import report
+        summ = {"models": {"m": {"errors": 0, "runs": 4, "failed": {"with": 2, "without": 0}, "flags": [],
+                                 "tokens": None, "seconds": None}},
+                "cases": {}, "questions": {}, "errors": [], "judges": {},
+                "meta": {"run_id": "r", "target": "t", "target_version": "1", "target_hash": "h", "models": ["m"],
+                         "judges": [], "jobs": 4, "rivals": [], "stopped": False}}
+        self.assertIn("2 timed out", report.markdown(summ))
+
+
 if __name__ == "__main__":
     unittest.main()
