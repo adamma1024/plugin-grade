@@ -61,7 +61,8 @@ plugin-grade/scripts/pgrade serve --root ~/my-plugins --open
 ```
 
 `serve` starts the grading MCP server on `127.0.0.1:8765` and serves the built page from the same
-port. Press **Connect with Codex** on the page: the server shows a consent page naming the site that
+port. Open the link it prints (`--open` opens it for you): it pairs this browser once, then opens the
+page. Press **Connect with Codex** on the page: the server shows a consent page naming the site that
 asks and the account your Codex is signed in to; press **Allow** and the page gets its tokens and keeps
 them in the browser. There is nothing to copy. If Codex is signed out, the consent page offers
 `codex login` (Codex's own ChatGPT sign-in).
@@ -73,9 +74,11 @@ same server:
   dynamic client registration at `/register`, consent at `/authorize`, PKCE (S256) code exchange and
   refresh at `/token`, revocation at `/revoke`;
 - only redirect addresses on this computer or a `--origin` site can be registered, and only the consent
-  page itself can press Allow;
+  page in a paired browser can press Allow: pairing sets an HttpOnly, SameSite=Lax cookie that only the
+  browser which opened the link holds, so no other program or user on the computer can approve for you.
+  Checks run in a sandbox that cannot reach the server's port or read `~/.plugin-grade`;
 - access tokens last an hour and refresh tokens 30 days (rotated on each use; a reused one ends the
-  sign-in). Tokens stop working when Codex signs out or switches account. Only their SHA-256 is kept,
+  sign-in, except once within 60 seconds, when two tabs refresh together). Tokens stop working when Codex signs out or switches account. Only their SHA-256 is kept,
   in `~/.plugin-grade/oauth.json` (mode 0600; `PGRADE_STATE_DIR` moves it), so a sign-in survives
   restarts. **Disconnect** on the page revokes it.
 - `--token <value>` additionally accepts a fixed bearer token, for headless clients.

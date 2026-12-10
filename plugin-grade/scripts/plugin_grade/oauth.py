@@ -437,7 +437,7 @@ class OAuth:
             account = ('<div class="acct warn"><b>This browser is not paired with plugin-grade yet.</b> '
                        'Open the pairing link that <code>pgrade serve</code> printed (it opens it for you with '
                        '<code>--open</code>), then connect again. Pairing proves this is your browser, not another '
-                       'program on the computer; it is needed once per browser.</div>')
+                       'program on the computer; it is needed once per browser. Pairing is per address: open the page at 127.0.0.1, as the link does, not localhost.</div>')
             allow_attr = " disabled"
             script_on = False
         elif acct.get("signed_in"):

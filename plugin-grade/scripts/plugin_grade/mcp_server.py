@@ -814,7 +814,7 @@ class HttpServer:
                         and urlsplit(nxt).scheme in ("http", "https")):
                     nxt = outer.default_page(self._base())
                 raw = outer.oauth.new_device()
-                cookie = (f"{outer.cookie_name}={raw}; HttpOnly; SameSite=Strict; Path=/; Max-Age={365 * 24 * 3600}")
+                cookie = (f"{outer.cookie_name}={raw}; HttpOnly; SameSite=Lax; Path=/; Max-Age={365 * 24 * 3600}")
                 self._send(302, extra={"Location": nxt, "Set-Cookie": cookie})
 
             def _oauth_post(self, path) -> None:

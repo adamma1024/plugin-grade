@@ -361,7 +361,9 @@ class PairingTests(OAuthBase):
         self.assertEqual(status, 302)
         cookie = h["Set-Cookie"]
         self.assertIn(f"pgrade_pair_{self.http.port}=", cookie)
-        for attr in ("HttpOnly", "SameSite=Strict", "Path=/"):
+        # regression: Strict kept the cookie off the cross-site navigation from the hosted page, so its consent page
+        # always looked unpaired. Lax sends it on that top-level GET but never on another site's POST.
+        for attr in ("HttpOnly", "SameSite=Lax", "Path=/"):
             self.assertIn(attr, cookie)
         self.assertEqual(h["Location"], HOSTED + "/")  # the first --origin, else this server's page
 
