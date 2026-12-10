@@ -6,8 +6,19 @@ import random
 from collections import defaultdict
 
 
+# Two-sided 95% Student t quantiles by degrees of freedom; 1.96 from 30 up.
+T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228,
+       12: 2.179, 15: 2.131, 20: 2.086, 25: 2.060, 30: 2.042}
+
+
+def t95(df: int) -> float:
+    if df >= 30:
+        return 1.96 if df > 60 else 2.0
+    return T95.get(df) or T95[max(k for k in T95 if k <= df)]
+
+
 def mean_ci(values: list[float]) -> tuple[float | None, float | None]:
-    """Mean and 95% half-width (normal approximation). Half-width is None below n=2."""
+    """Mean and 95% half-width (Student t). Half-width is None below n=2."""
     if not values:
         return None, None
     n = len(values)
@@ -15,7 +26,7 @@ def mean_ci(values: list[float]) -> tuple[float | None, float | None]:
     if n < 2:
         return m, None
     sd = math.sqrt(sum((v - m) ** 2 for v in values) / (n - 1))
-    return m, 1.96 * sd / math.sqrt(n)
+    return m, t95(n - 1) * sd / math.sqrt(n)
 
 
 def wilson(k: int, n: int) -> tuple[float | None, float | None, float | None]:
@@ -76,6 +87,7 @@ def row_score(check_rate: float | None, rubric: float | None, weights: dict) -> 
 
 
 def ok(row: dict) -> bool:
+    """Rows that count. Infrastructure errors are left out; agent failures (timeouts) count, scored 0."""
     return not row.get("error")
 
 
@@ -95,6 +107,9 @@ def summarize(rows: list[dict], models: list[str], target: str, pass_lines: dict
         withs = [r for r in rs if r["kind"] == "bench" and r["arm"] == "with" and ok(r) and r.get("score") is not None]
         withouts = [r for r in rs if r["kind"] == "bench" and r["arm"] == "without" and ok(r) and r.get("score") is not None]
         res = {"errors": sum(1 for r in rs if r.get("error")), "runs": len(rs)}
+        bench_rows = [r for r in rs if r["kind"] == "bench" and ok(r)]
+        if bench_rows:
+            res["failed"] = {arm: sum(1 for r in bench_rows if r["arm"] == arm and r.get("failed")) for arm in ("with", "without")}
 
         if sel:
             k = sum(1 for r in sel if r["picked"])
@@ -193,13 +208,54 @@ def flags(res: dict, pass_lines: dict) -> list[str]:
     return f
 
 
+def diff_ci(k1: int, n1: int, k2: int, n2: int) -> tuple[float, float, float]:
+    """Difference of two rates (after - before) in points, with Newcombe's 95% interval (Wilson-based)."""
+    p1, l1, u1 = (x / 100 for x in wilson(k1, n1))
+    p2, l2, u2 = (x / 100 for x in wilson(k2, n2))
+    d = p2 - p1
+    lo = d - math.sqrt((p2 - l2) ** 2 + (u1 - p1) ** 2)
+    hi = d + math.sqrt((u2 - p2) ** 2 + (p1 - l1) ** 2)
+    return 100 * d, 100 * lo, 100 * hi
+
+
+RATES = ("selection", "false_trigger", "rec_share", "first_pick", "pass_k")
+HIGHER_IS_BETTER = {"false_trigger": False}
+
+
 def compare(a: dict, b: dict) -> list[dict]:
-    """Per model, metric deltas from summary a (before) to b (after)."""
+    """Per model (and pooled over models for rates), metric changes from summary a (before) to b (after).
+
+    Rates carry a 95% interval on the change; verdict is gain / loss only when the interval excludes 0
+    in the good / bad direction, otherwise tie. Means (score, lift) are shown without a verdict.
+    """
     rows = []
+    pooled: dict[str, list[int]] = {}
     for m in sorted(set(a["models"]) & set(b["models"])):
-        for metric, key in (("selection", "pct"), ("false_trigger", "pct"), ("rec_share", "pct"),
-                            ("score", "mean"), ("lift", "mean"), ("pass_k", "pct")):
+        for metric in (*RATES, "score", "lift"):
+            key = "mean" if metric in ("score", "lift") else "pct"
             x, y = a["models"][m].get(metric), b["models"][m].get(metric)
-            if x and y and x.get(key) is not None and y.get(key) is not None:
-                rows.append({"model": m, "metric": metric, "before": x[key], "after": y[key], "delta": y[key] - x[key]})
+            if not (x and y and x.get(key) is not None and y.get(key) is not None):
+                continue
+            row = {"model": m, "metric": metric, "before": x[key], "after": y[key], "delta": y[key] - x[key]}
+            if metric in RATES and x.get("n") and y.get("n"):
+                row.update(_verdict(metric, x["k"], x["n"], y["k"], y["n"]))
+                acc = pooled.setdefault(metric, [0, 0, 0, 0])
+                for i, v in enumerate((x["k"], x["n"], y["k"], y["n"])):
+                    acc[i] += v
+            rows.append(row)
+    if len(set(a["models"]) & set(b["models"])) > 1:
+        for metric, (k1, n1, k2, n2) in pooled.items():
+            rows.append({"model": "all models", "metric": metric, "before": 100 * k1 / n1, "after": 100 * k2 / n2,
+                         "delta": 100 * (k2 / n2 - k1 / n1), **_verdict(metric, k1, n1, k2, n2)})
     return rows
+
+
+def _verdict(metric: str, k1: int, n1: int, k2: int, n2: int) -> dict:
+    _, lo, hi = diff_ci(k1, n1, k2, n2)
+    up = HIGHER_IS_BETTER.get(metric, True)
+    verdict = "tie"
+    if lo > 0:
+        verdict = "gain" if up else "loss"
+    elif hi < 0:
+        verdict = "loss" if up else "gain"
+    return {"lo": lo, "hi": hi, "verdict": verdict}

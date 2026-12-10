@@ -160,9 +160,11 @@ def cmd_compare(a) -> int:
     sb = json.loads((rb / "summary.json").read_text())
     rows = score_mod.compare(sa, sb)
     print(f"before {ra.name} ({sa['meta']['target_hash']}) -> after {rb.name} ({sb['meta']['target_hash']})")
-    print("| Model | Metric | Before | After | Change |\n|---|---|---|---|---|")
+    print("Rates: 95% interval on the change; gain or loss only when it excludes 0.")
+    print("| Model | Metric | Before | After | Change | 95% interval | Verdict |\n|---|---|---|---|---|---|---|")
     for r in rows:
-        print(f"| {r['model']} | {r['metric']} | {r['before']:.0f} | {r['after']:.0f} | {r['delta']:+.0f} |")
+        ci = f"[{r['lo']:+.0f}, {r['hi']:+.0f}]" if "lo" in r else ""
+        print(f"| {r['model']} | {r['metric']} | {r['before']:.0f} | {r['after']:.0f} | {r['delta']:+.0f} | {ci} | {r.get('verdict', '')} |")
     if not rows:
         print("(no metric in common)")
     return 0

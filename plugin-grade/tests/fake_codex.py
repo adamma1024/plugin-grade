@@ -10,11 +10,11 @@ import json, os, shutil, sys
 from pathlib import Path
 
 args = sys.argv[1:]
-home = Path(os.environ["CODEX_HOME"])
 if args[:2] == ["features", "list"]:
     for f in ["apps", "remote_plugin", "browser_use", "computer_use", "plugins"]:
         print(f"{f}  stable  true")
     sys.exit(0)
+home = Path(os.environ["CODEX_HOME"])
 if args[:2] == ["plugin", "add"]:
     name, mkt = args[2].split("@")
     import tomllib

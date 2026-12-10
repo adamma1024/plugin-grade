@@ -3,22 +3,66 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 from .bench import Check
 
 
+# Agent-written code runs in `run` checks (npm test, pytest, make). It gets no network, a throwaway
+# HOME, a scrubbed environment, and on macOS no read access to these credential folders.
+SECRET_DIRS = (".codex", ".ssh", ".aws", ".config/gh", ".gnupg", ".docker", ".kube", ".netrc", ".npmrc",
+               ".pypirc", ".git-credentials", "Library/Keychains")
+KEEP_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "SHELL", "USER", "LOGNAME")
+
+
+class BadPattern(ValueError):
+    pass
+
+
 def _files(ws: Path, pattern: str) -> list[Path]:
-    return sorted(p for p in ws.glob(pattern) if p.is_file() and ".git" not in p.relative_to(ws).parts)
+    if not pattern or Path(pattern).is_absolute() or ".." in Path(pattern).parts:
+        raise BadPattern(f"pattern {pattern!r} must be a relative path inside the workspace")
+    root = ws.resolve()
+    out = []
+    for p in ws.glob(pattern):
+        try:
+            rel = p.resolve().relative_to(root)
+        except ValueError:
+            continue  # a symlink pointing outside the workspace
+        if p.is_file() and ".git" not in rel.parts:
+            out.append(p)
+    return sorted(out)
+
+
+def sandbox_profile(real_home: Path) -> str:
+    rules = ["(version 1)", "(allow default)", "(deny network-outbound (remote ip))"]
+    for d in SECRET_DIRS:
+        target = real_home / d
+        rules.append(f'(deny file-read* (subpath "{target}"))')
+    return "".join(rules)
+
+
+def check_command(spec: str, fake_home: Path) -> tuple[list[str], dict]:
+    env = {k: os.environ[k] for k in KEEP_ENV if k in os.environ}
+    env.update(HOME=str(fake_home), TMPDIR=str(fake_home / "tmp"), CI="1", NO_COLOR="1")
+    cmd = ["/bin/sh", "-c", spec]
+    if sys.platform == "darwin" and shutil.which("sandbox-exec"):
+        cmd = ["sandbox-exec", "-p", sandbox_profile(Path.home()), *cmd]
+    return cmd, env
 
 
 def run_check(check: Check, ws: Path, final_message: str, timeout: int = 300) -> dict:
     out = {"check": check.label(), "kind": check.kind, "passed": False, "detail": ""}
     try:
         if check.kind == "run":
-            env = {k: v for k, v in os.environ.items() if not k.startswith("CODEX_")}
-            r = subprocess.run(check.spec, shell=True, cwd=ws, env=env, capture_output=True, text=True, timeout=timeout)
+            with tempfile.TemporaryDirectory(prefix="pgrade-check-") as fake:
+                (Path(fake) / "tmp").mkdir()
+                cmd, env = check_command(check.spec, Path(fake))
+                r = subprocess.run(cmd, cwd=ws, env=env, capture_output=True, text=True, timeout=timeout)
             out["passed"] = r.returncode == 0
             out["detail"] = f"exit {r.returncode}\n" + (r.stdout + r.stderr)[-1500:]
         elif check.kind in ("grep", "not_grep"):
@@ -45,6 +89,10 @@ def run_check(check: Check, ws: Path, final_message: str, timeout: int = 300) ->
         out["detail"] = f"timed out after {timeout}s"
     except re.error as e:
         out["detail"] = f"bad regex: {e}"
+        out["config_error"] = True
+    except BadPattern as e:
+        out["detail"] = str(e)
+        out["config_error"] = True
     except OSError as e:
         out["detail"] = f"error: {e}"
     return out

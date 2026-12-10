@@ -73,7 +73,11 @@ def feature_names(codex: str) -> set[str]:
         out = subprocess.run([codex, "features", "list"], capture_output=True, text=True, timeout=60).stdout
     except (OSError, subprocess.TimeoutExpired) as e:
         raise CodexError(f"could not run `codex features list`: {e}") from e
-    return {line.split()[0] for line in out.splitlines() if line.strip()}
+    names = {line.split()[0] for line in out.splitlines() if line.strip()}
+    if not names:
+        raise CodexError(f"`{codex} features list` printed nothing, so isolation cannot be checked; refusing to run. "
+                         "Update Codex, or check that this binary is the Codex CLI.")
+    return names
 
 
 def isolation_flags(features: set[str], web_search: bool = False) -> list[str]:
@@ -111,6 +115,34 @@ def _last_refresh(text: str) -> datetime | None:
         return None
 
 
+PASS_ENV = ("PATH", "LANG", "TERM", "SHELL", "USER", "LOGNAME", "TMPDIR", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR",
+            "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "CODEX_API_KEY",
+            "OPENAI_API_KEY", "OPENAI_BASE_URL")
+
+
+_LIVE: set = set()
+_LIVE_LOCK = threading.Lock()
+
+
+def kill_all() -> int:
+    """Stop every Codex session still running (each runs in its own process group). Returns how many."""
+    with _LIVE_LOCK:
+        procs = list(_LIVE)
+    for proc in procs:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return len(procs)
+
+
+def redact(text: str, secrets) -> str:
+    """Replace every known secret value in text."""
+    for s in sorted({x for x in secrets if x and len(x) >= 8}, key=len, reverse=True):
+        text = text.replace(s, "[redacted]")
+    return text
+
+
 class AuthBridge:
     """Hands the user's Codex login to sealed homes and brings refreshed tokens back.
 
@@ -126,6 +158,32 @@ class AuthBridge:
         self.best: str | None = None       # newest refreshed login seen in any copy
         self.copies: list[Path] = []
         self.lock = threading.Lock()
+
+    def secrets(self) -> list[str]:
+        """Token values that must never be written into run outputs."""
+        found = [os.environ.get(k, "") for k in ("CODEX_API_KEY", "OPENAI_API_KEY")]
+        texts = [self.snapshot, self.best]
+        try:
+            texts.append(self.source.read_text())
+        except OSError:
+            pass
+
+        def walk(v):
+            if isinstance(v, dict):
+                for x in v.values():
+                    walk(x)
+            elif isinstance(v, str) and len(v) >= 16:
+                found.append(v)
+
+        for t in texts:
+            if t:
+                try:
+                    data = json.loads(t)
+                except ValueError:
+                    continue
+                walk(data.get("tokens"))
+                walk({"k": data.get("OPENAI_API_KEY")})
+        return sorted({f for f in found if f})
 
     def preflight(self) -> list[str]:
         if self.api_key:
@@ -223,8 +281,9 @@ class Home:
         self.market = root / "market"
 
     def env(self) -> dict:
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith("CODEX_") or k in ("CODEX_API_KEY",)}
+        # Only what Codex needs: no cloud keys or tokens from the user's shell reach the session.
+        keep = set(PASS_ENV) | {p.get("env_key") for p in self.providers.values() if isinstance(p, dict)}
+        env = {k: v for k, v in os.environ.items() if k in keep or k.startswith("LC_")}
         env["HOME"] = str(self.home)
         env["CODEX_HOME"] = str(self.codex_home)
         return env
@@ -306,6 +365,8 @@ class Home:
         with open(out, "wb") as fo, open(err_path, "wb") as fe:
             proc = subprocess.Popen(args, cwd=cwd, env=self.env(), stdin=subprocess.PIPE, stdout=fo, stderr=fe,
                                     start_new_session=True)
+            with _LIVE_LOCK:
+                _LIVE.add(proc)
             try:
                 proc.stdin.write(prompt.encode())
                 proc.stdin.close()
@@ -325,5 +386,8 @@ class Home:
                     except ProcessLookupError:
                         pass
                     proc.wait()
+            finally:
+                with _LIVE_LOCK:
+                    _LIVE.discard(proc)
         tail = err_path.read_text(errors="replace")[-1500:] if err_path.exists() else ""
         return ExecResult(proc.returncode, timed_out, time.monotonic() - start, tail)

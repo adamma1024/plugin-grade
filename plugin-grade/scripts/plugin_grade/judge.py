@@ -5,6 +5,8 @@ Judges are blind: they never see the model name or whether the plugin was on.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
+import re
 from pathlib import Path
 
 from .bench import Case
@@ -34,7 +36,27 @@ SCHEMA = {
 MAX_DIFF = 60_000
 
 
-def prompt(case: Case, final_message: str, diff: str, commands: list[dict], checks: list[dict]) -> str:
+CACHE_PATH = re.compile(r"\S*/plugins/cache/\S*")
+
+
+def blind(text: str, hide) -> str:
+    """Remove what would tell the judge which arm it is grading: plugin cache paths and plugin names."""
+    text = CACHE_PATH.sub("<skill file>", text)
+    for name in sorted({h for h in hide if h}, key=len, reverse=True):
+        text = re.sub(r"(?i)(?<![A-Za-z0-9])" + re.escape(name) + r"(?![A-Za-z0-9])", "<tool>", text)
+    return text
+
+
+def prompt(case: Case, final_message: str, diff: str, commands: list[dict], checks: list[dict], hide=()) -> str:
+    """hide: plugin names and aliases to mask, so the judge cannot tell with-plugin from without."""
+    # Mask the same words everywhere, so the rubric still lines up with the reply and the diff.
+    final_message = blind(final_message, hide)
+    diff = blind(diff, hide)
+    commands = [{**c, "command": blind(c.get("command", ""), hide)} for c in commands]
+    checks = [{**c, "check": blind(c.get("check", ""), hide)} for c in checks]
+    case = replace(case, prompt=blind(case.prompt, hide),
+                   rubric=[replace(c, ask=blind(c.ask, hide), anchors={k: blind(v, hide) for k, v in c.anchors.items()})
+                           for c in case.rubric])
     rubric = []
     for c in case.rubric:
         anchors = "".join(f"\n    {k}: {v}" for k, v in sorted(c.anchors.items()))
@@ -78,11 +100,16 @@ def write_schema(path: Path) -> Path:
 def parse_verdict(text: str, case: Case) -> dict:
     """-> {"scores": {id: int}, "evidence": {id: str}, "summary": str} or raises ValueError."""
     data = json.loads(text)
+    if not isinstance(data, dict) or not isinstance(data.get("criteria", []), list):
+        raise ValueError("judge reply is not an object with a criteria list")
     want = {c.id for c in case.rubric}
     scores, evidence = {}, {}
     for entry in data.get("criteria", []):
+        if not isinstance(entry, dict):
+            raise ValueError(f"judge criteria entry is not an object: {entry!r}"[:200])
         cid = entry.get("id")
-        if cid in want and isinstance(entry.get("score"), int) and 1 <= entry["score"] <= 5:
+        sc = entry.get("score")
+        if cid in want and isinstance(sc, int) and not isinstance(sc, bool) and 1 <= sc <= 5:
             scores[cid] = entry["score"]
             evidence[cid] = str(entry.get("evidence", ""))[:600]
     missing = want - scores.keys()

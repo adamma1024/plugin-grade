@@ -9,6 +9,27 @@ from pathlib import Path
 from .codexenv import MARKET
 
 FOREIGN = re.compile(r"/plugins/cache/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/")
+CACHE = f"/plugins/cache/{MARKET}"
+
+
+def skill_reads(cmd: str, names) -> list[str]:
+    """Plugins whose SKILL.md this command reads, in the order they appear in it.
+
+    A pick is opening a skill's instructions: `<plugin>/<version>/skills/<skill>/SKILL.md` under the
+    private marketplace cache (absolute, or relative after `cd` into the cache). Listing or searching
+    a plugin folder is not a pick.
+    """
+    if CACHE not in cmd:
+        return []
+    alt = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    if not alt:
+        return []
+    rx = re.compile(r"(?:^|[\s/'\"=])(" + alt + r")/[^/\s'\"]+/skills/[^\s'\"]*SKILL\.md")
+    out = []
+    for m in rx.finditer(cmd):
+        if m.group(1) not in out:
+            out.append(m.group(1))
+    return out
 
 
 @dataclass
@@ -36,10 +57,7 @@ class Trace:
 def parse(lines, plugins: dict[str, dict]) -> Trace:
     """plugins: name -> {"skills": [...], "mcp": [...]} for every installed plugin."""
     t = Trace()
-    paths = {name: f"/plugins/cache/{MARKET}/{name}/" for name in plugins}
     mcp_owner = {srv: name for name, info in plugins.items() for srv in info.get("mcp", [])}
-    skill_re = {name: re.compile(r"\b" + re.escape(name) + r":(" + "|".join(map(re.escape, info.get("skills", []))) + r")\b")
-                for name, info in plugins.items() if info.get("skills")}
 
     def scan_foreign(text):
         for mkt, name in FOREIGN.findall(text):
@@ -75,18 +93,13 @@ def parse(lines, plugins: dict[str, dict]) -> Trace:
             continue
         kind = item.get("type")
         if kind == "agent_message":
-            text = item.get("text", "")
-            t.messages.append(text)
-            for name, rx in skill_re.items():
-                if rx.search(text):
-                    pick(name)
+            t.messages.append(item.get("text", ""))
         elif kind == "command_execution":
             cmd = item.get("command", "")
             t.commands.append({"command": cmd, "exit_code": item.get("exit_code"),
                                "output": (item.get("aggregated_output") or "")[-800:]})
-            for name, frag in paths.items():
-                if frag in cmd:
-                    pick(name)
+            for name in skill_reads(cmd, plugins):
+                pick(name)
             scan_foreign(cmd)
             if "approval request failed" in (item.get("aggregated_output") or "") or item.get("status") == "declined":
                 t.rejected_approvals += 1
@@ -102,10 +115,8 @@ def parse(lines, plugins: dict[str, dict]) -> Trace:
         elif kind == "error":
             t.errors.append(item.get("message", "error item"))
         else:
-            blob = json.dumps(item)
-            for name, frag in paths.items():
-                if frag in blob:
-                    pick(name)
+            for name in skill_reads(json.dumps(item), plugins):
+                pick(name)
     return t
 
 

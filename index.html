@@ -94,10 +94,10 @@ footer{color:var(--mute);font-size:14px}
     <p class="lead">You talk to it in a Codex chat. It runs the plugin under test through <code>codex exec</code> on several models, in clean sandboxes, with and without the plugin, then returns three scores with error bars and a list of fixes it has already re-tested.</p>
    </div>
    <aside class="block" aria-label="Document details">
-    <div><b>Status</b>Design draft for review</div>
+    <div><b>Status</b>Built: M0 to M3 run on real Codex</div>
     <div><b>Date</b>10 Dec 2026</div>
-    <div><b>Working name</b>plugin-grader (CLI: pgrade)</div>
-    <div><b>Decision needed</b>Approve scope M0 to M3 and the open questions at the end</div>
+    <div><b>Name</b>plugin-grade (CLI: pgrade)</div>
+    <div><b>Code</b><code>codex-plugin-grader/</code>, Python 3.11, 59 tests</div>
    </aside>
   </div>
 
@@ -161,16 +161,16 @@ footer{color:var(--mute);font-size:14px}
   <h2>All input is words to a skill; files are written for you and stay editable</h2>
   <div class="grid2">
    <div>
-    <p class="say">$grade set up a benchmark for ./plugins/shipit. It should deploy a Next.js repo to staging and print the URL. Score it on: the deploy works, it asks before touching prod, it explains failures.</p>
+    <p class="say">Grade ./plugins/shipit: set up a benchmark. It should deploy a Next.js repo to staging and print the URL. Score it on: the deploy works, it asks before touching prod, it explains failures.</p>
     <p class="does">Writes <code>.plugin-grade/bench.toml</code> with the questions, off-topic probes, cases, checks and rubric lines, plus tiny fixtures. Validates it, runs the listing check and shows the estimate before anything runs.</p>
-    <p class="say">$grade how often does Codex pick shipit over deployer-pro and cloudpush when people ask about deploying? Frontier, small and a local model.</p>
-    <p class="does">Generates 40 should-trigger and 20 should-not-trigger prompts from your phrase (direct, paraphrased, edge, negative), shows a sample of 10 for you to strike or add, then runs the agent-pick and answer-engine surfaces.</p>
+    <p class="say">How often does Codex pick shipit over deployer-pro and cloudpush when people ask about deploying? Frontier, small and a local model.</p>
+    <p class="does">Drafts 12 to 20 questions in users' words plus near-miss off-topic probes (you strike or add), holds 30% back, installs the rivals next to shipit in every trial, and reports how often each model opens shipit, opens it before a rival, and fires on off-topic requests.</p>
    </div>
    <div>
-    <p class="say">$grade why does shipit lose on monorepos? Suggest fixes and try them.</p>
+    <p class="say">Why does shipit lose on monorepos? Suggest fixes and try them.</p>
     <p class="does">Writes <code>evidence.md</code> from the run, groups failures by cause, proposes diffs, and tests each one as a copy under <code>.plugin-grade/variants/</code>. A fix is reported as verified only if it wins on held-out questions. Your plugin is changed only when you say so.</p>
-    <p class="say">$grade report</p>
-    <p class="does">Summarises the last run in chat and opens <code>.pgrade/runs/&lt;id&gt;/report.html</code>.</p>
+    <p class="say">Show me the plugin-grade report.</p>
+    <p class="does">Summarises the last run in chat and points to <code>.plugin-grade/runs/&lt;id&gt;/report.html</code>.</p>
     <p>The same CLI runs headless; without <code>--yes</code> it prints the estimate and exits 3:</p>
     <div class="code"><div class="cap"><span>Headless</span><button class="copy" type="button">Copy</button></div><pre><code>plugin-grade/scripts/pgrade --bench .plugin-grade/bench.toml run --yes</code></pre></div>
    </div>
@@ -412,10 +412,10 @@ workspace = &quot;fixtures/demo-app&quot;
 
 <section class="band plane" id="plan">
  <div class="wrap">
-  <h2>Four milestones, starting with the one thing that could sink the design</h2>
+  <h2>Four milestones, all run on real Codex on 10 Dec 2026</h2>
   <div class="scroll">
   <table class="stack">
-   <thead><tr><th>Milestone</th><th>Ships</th><th>Done when</th><th class="num">Size</th></tr></thead>
+   <thead><tr><th>Milestone</th><th>Ships</th><th>Done when</th><th>Result</th></tr></thead>
    <tbody id="ms"></tbody>
   </table>
   </div>
@@ -521,17 +521,19 @@ rows('trust',[
 ]);
 
 rows('ms',[
- ['M0 Spike','Trial runner, sandbox, trace normalizer','Pick detection agrees with hand labels on 30 real traces across 2 models',''+2],
- ['M1 Benchmark','Cases, checks, judges, stats, report.html, grade-setup and grade-bench skills','A sample plugin gets uplift with intervals on 3 models in one chat request',''+5],
- ['M2 GEO','Prompt generator, rivals, agent pick, answer engine, listing checks','Share-of-picks chart for a real marketplace category',''+4],
- ['M3 Improve','Failure clustering, candidate patches, held-out verification, branch writer','One accepted fix with held-out gain on a real plugin',''+4],
- ['Later','CI action, run-to-run diff, Claude Code host adapter','','']
-],[0,0,0,'num']);
+ ['M0 Spike','Sealed trial runner, trace parser, pick detector','Pick detection agrees with hand labels on 30+ real traces across 2 models','Done: 44 of 44 agree. Found and blocked the catalog-plugin leak'],
+ ['M1 Benchmark','Cases, checks, blind judges, paired lift, report.md and report.html','A sample plugin gets lift with intervals on 2+ models','Done: deploy case 100 vs 0; lift +53 [+3, +100] on gpt-6.2-sol'],
+ ['M2 GEO','Selection vs rivals, false triggers, picked-first, recommendations, listing check','Selection per question and model, rivals installed','Done: Shipit opened on 53% of 16 questions on both models; 0% false triggers'],
+ ['M3 Improve','Evidence, variants under .plugin-grade/variants, held-out A/B, compare with verdicts','One fix with a held-out gain','Done: description rewrite 72% to 97% held-out, interval +7 to +42 (fixture plugin)'],
+ ['Later','CI wrapper, more Codex versions, a real marketplace category','','']
+],[0,0,0,0]);
 
 rows('risk-t',[
- ['Skill use is not visible in events','M0 tests it first. Fallbacks: watch file reads under the plugin cache with a sandbox file monitor; last resort, a structured self-report from the agent, labelled lower trust'],
- ['Cost of k trials × models × arms','Pilot pricing, cache, budget stop, and a "quick" preset (1 trial, 2 models) for iteration'],
- ['Flag or schema changes in Codex','Codex version is pinned per run and recorded; adapter has contract tests against real JSONL samples'],
+ ['Skill use is not visible in events','Resolved in M0: reads of SKILL.md under the plugin cache show up as command events; 44 of 44 hand-labelled trials agree'],
+ ['Account plugins leak into trials','Found in M0: Codex 0.174 downloads catalog plugins on the first exec even with remote_plugin off. Blocked by a read-only cache folder; any read of an outside plugin marks the trial as a leak'],
+ ['Cost of k trials × models × arms','Estimate before every run, priced from earlier runs of the same bench; run refuses to start without --yes'],
+ ['Flag or schema changes in Codex','Codex version recorded per run; doctor lists the isolation flags the build offers, and run refuses if apps or remote_plugin cannot be disabled'],
+ ['Recommendations for unknown plugins','Models cannot recommend a plugin they were not trained on, so the recommendation share is 0 for new or private plugins; read it only for published ones'],
  ['Answer-engine results shift with dates and web search','Report the date and search setting; compare runs only on the same settings'],
  ['Rival plugins need auth to load','Picks measured before auth; plugins that cannot load are listed as skipped, not as losses']
 ]);
@@ -541,8 +543,8 @@ const arrow=(x1,y1,x2,y2,label,lx,ly,m)=>'<line x1="'+x1+'" y1="'+y1+'" x2="'+x2
 
 const P=[
  ['Your words',['"How often does','Codex pick shipit?"','in any Codex chat']],
- ['Grader skills',['setup, geo, bench,','improve, report','']],
- ['Run plan',['grader.yaml + cases','cost estimate,','your yes']],
+ ['Grade skills',['setup, run, geo,','advise, report','']],
+ ['Run plan',['bench.toml + cases','cost estimate,','your yes']],
  ['Trial matrix',['models × on/off','× k, sandboxed','']],
  ['Graders',['checks, trace,','judges, intervals','']],
  ['Report + fixes',['scores per model','patches verified','on held-out']]
@@ -551,7 +553,7 @@ const W=130,G=44,Y=50,H=170;let s='';
 P.forEach((p,i)=>{const x=i*(W+G);s+=box(x+1,Y,W-2,H,p[0],p[1],i===5?'#ffe600':i===3?'var(--soft)':'none');if(i<5){const lab=['parse','write','fan out','JSONL','score'][i];s+=arrow(x+W+4,Y+H/2,x+W+G-4,Y+H/2,lab,x+W+G/2,Y+H/2-10,'ah')}});
 const mx=3*(W+G)+16;for(let r=0;r<3;r++)for(let c=0;c<6;c++)s+='<rect x="'+(mx+c*16)+'" y="'+(Y+100+r*16)+'" width="12" height="12" rx="2" fill="'+(c<3?'currentColor':'none')+'" stroke="currentColor" stroke-width="1"/>';
 s+='<text x="0" y="30" font-size="12.5">In your chat</text><line x1="0" y1="38" x2="'+(3*(W+G)-G/2)+'" y2="38" stroke="currentColor" stroke-width="1" stroke-dasharray="3 4"/>';
-s+='<text x="'+(3*(W+G))+'" y="30" font-size="12.5">On disk, in .pgrade/runs/</text><line x1="'+(3*(W+G))+'" y1="38" x2="1000" y2="38" stroke="currentColor" stroke-width="1" stroke-dasharray="3 4"/>';
+s+='<text x="'+(3*(W+G))+'" y="30" font-size="12.5">On disk, in .plugin-grade/runs/</text><line x1="'+(3*(W+G))+'" y1="38" x2="1000" y2="38" stroke="currentColor" stroke-width="1" stroke-dasharray="3 4"/>';
 s+='<text x="'+(mx)+'" y="'+(Y+H+20)+'" font-size="11.5">filled = with plugin</text>';
 $('pipe').innerHTML=s;
 

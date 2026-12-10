@@ -68,11 +68,29 @@ judge call runs in its own copy of that template, so no session sees state left 
   copies and written back to your `auth.json` only if that file did not change meanwhile. Copies are
   deleted. With `CODEX_API_KEY`, nothing is copied.
 
+- `run` checks execute code the agent may have written (`npm test`, `pytest`). They get a throwaway
+  `HOME`, a scrubbed environment and, on macOS, `sandbox-exec` with no network and no read access to
+  `~/.codex`, `~/.ssh`, `~/.aws` and other credential folders. Sealed Codex sessions also get only the
+  environment variables Codex needs, not the user's shell secrets.
+- Known login tokens are redacted from traces, judge traces and diffs before they are written.
+- Ctrl-C cancels queued trials, stops running sessions, syncs the login back and keeps partial results.
+
+## What counts
+
+- A timeout counts against the plugin (score 0, not passed); Codex or account errors and isolation
+  problems are left out and listed. The report shows both.
+- Judges see the attempt with plugin names and plugin file paths masked, so they cannot tell the arms
+  apart.
+- `pgrade compare` puts a 95% interval (Newcombe) on every rate change and says gain, tie or loss.
+  The improvement skills report a fix only on a gain on held-out questions. See `docs/m3-description-ab.md`.
+
 ## How a pick is detected
 
 Codex lists skills by description and opens a skill's `SKILL.md` when it decides to use it. A
-`command_execution` event that reads `.../plugins/cache/pgrade/<plugin>/.../SKILL.md` counts as a pick
-of that plugin, as does an MCP call to a server the plugin declares. See `docs/m0-validation.md` for
+`command_execution` event that reads `.../plugins/cache/pgrade/<plugin>/<version>/skills/<skill>/SKILL.md`
+(absolute, or relative after `cd` into the cache) counts as a pick of that plugin, as does an MCP call
+to a server the plugin declares. Listing or searching a plugin folder, or naming a skill in a message,
+does not. See `docs/m0-validation.md` for
 the check of this detector against hand labels.
 
 ## Tests

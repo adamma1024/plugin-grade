@@ -34,7 +34,10 @@ def fmt(metric: str, d: dict | None) -> str:
     if d.get("lo") is not None and d.get("hi") is not None:
         s += f" [{d['lo']:+.0f}, {d['hi']:+.0f}]"
     elif d.get("half") is not None:
-        s += f" ±{d['half']:.0f}"
+        # Scores live on 0-100, so show the interval clipped to it rather than an impossible ±.
+        s += f" ({max(0, d['mean'] - d['half']):.0f}–{min(100, d['mean'] + d['half']):.0f})"
+        if "n" in d:
+            s += f" n={d['n']}"
     if metric == "lift":
         s += f" {d.get('verdict', '')}"
     return s
