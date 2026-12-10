@@ -1,10 +1,43 @@
 #!/usr/bin/env python3
-"""Entry point for the plugin-grade skills. Needs Python 3.11+ (tomllib); no other dependencies."""
+"""Entry point for the plugin-grade skills. Needs Python 3.11+ (tomllib); no other dependencies.
+
+Sealed or minimal shells often put an older python3 first on PATH (macOS ships 3.9), so an
+older interpreter looks for a newer one and re-runs this script with it.
+Keep this file valid Python 3.6 syntax.
+"""
+import os
+import shutil
 import sys
 from pathlib import Path
 
+CANDIDATES = ("python3.14", "python3.13", "python3.12", "python3.11",
+              "/opt/homebrew/bin/python3", "/usr/local/bin/python3",
+              os.path.expanduser("~/.local/bin/python3"))
+
+
+def newer_python():
+    for c in CANDIDATES:
+        path = c if os.path.isabs(c) else shutil.which(c)
+        if not path or not os.access(path, os.X_OK) or os.path.realpath(path) == os.path.realpath(sys.executable):
+            continue
+        try:
+            out = os.popen('"{}" -c "import sys; print(sys.version_info >= (3, 11))"'.format(path)).read().strip()
+        except OSError:
+            continue
+        if out == "True":
+            return path
+    return None
+
+
 if sys.version_info < (3, 11):
-    sys.exit(f"pgrade needs Python 3.11 or newer; this is {sys.version.split()[0]}")
+    if os.environ.get("PGRADE_REEXEC") != "1":
+        alt = newer_python()
+        if alt:
+            os.environ["PGRADE_REEXEC"] = "1"
+            os.execv(alt, [alt, os.path.abspath(__file__)] + sys.argv[1:])
+    sys.exit("pgrade needs Python 3.11 or newer; this is {}. Install one (e.g. `brew install python`) "
+             "or run this script with it.".format(sys.version.split()[0]))
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from plugin_grade.cli import main  # noqa: E402
 

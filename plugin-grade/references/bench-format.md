@@ -20,6 +20,8 @@ off_topic = ["fix the lint errors in this repo"]    # must NOT open the plugin
 competitors = ["../../rivals/cloudpush", "slack@openai-curated"]  # folders, or name@marketplace from your Codex
 recommend = ["deploy a Next.js app"]            # "which plugin would you recommend" prompts; default: first 3 questions
 holdout = 0.3                                   # fraction kept back to judge description changes fairly
+workspace = "fixtures/next-app"                 # project discovery trials start in (read-only); without it
+                                                # they start in an empty folder and models often stop early
 web_search = false                              # let recommendation prompts search the web
 
 [[cases]]                                       # performance benchmark
@@ -68,6 +70,14 @@ base_url = "https://gateway.example.com/v1"
 env_key = "GATEWAY_API_KEY"
 wire_api = "responses"
 ```
+
+## Listing checks
+
+`pgrade lint [plugin]` checks what Codex and the plugin directory read before any task runs: manifest
+`description`, `interface.displayName`, `interface.shortDescription`, `interface.category`, `keywords`,
+`interface.defaultPrompt`, each skill's `description` (present, under 1024 characters, has a
+"Use when ..." clause), SKILL.md length (under 500 lines), and skills whose descriptions overlap.
+Every run also records the listing score in the report.
 
 ## Writing good questions
 

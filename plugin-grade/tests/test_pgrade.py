@@ -352,6 +352,20 @@ class SealedHomeTests(Tmp):
         self.assertFalse((c2.codex_home / "auth.json").exists())
 
 
+class LauncherTests(unittest.TestCase):
+    def test_finds_a_new_enough_python_with_a_bare_path(self):
+        # regression: in a sealed Codex shell PATH has only macOS's python3 (3.9), so pgrade
+        # exited "needs Python 3.11" and the agent had to hunt for another interpreter.
+        import subprocess
+        old = "/usr/bin/python3"
+        if not os.path.exists(old):
+            self.skipTest("no system python3 to start from")
+        r = subprocess.run([old, str(HERE.parent / "scripts" / "pgrade"), "lint", str(HERE.parent)],
+                           env={"HOME": "/tmp", "PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("listing score", r.stdout)
+
+
 class IsolationTests(unittest.TestCase):
     def test_refuses_without_required_flags(self):
         with self.assertRaises(codexenv.CodexError):

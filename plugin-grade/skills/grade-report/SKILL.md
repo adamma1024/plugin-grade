@@ -19,6 +19,7 @@ Metric meanings, for explaining:
 - Score with/without: case score 0-100 (checks passed and judged rubric, weighted by `[score]`), mean over trials with a 95% range.
 - Lift: score with the plugin minus without, same model and cases. "tie" when the range crosses zero.
 - pass^k: share of cases where every trial passed every check (reliability, not best-of).
-- Errors: timeouts and Codex errors, left out of all scores.
+- Listing: share of static listing checks that pass (manifest fields, skill descriptions, overlap). No model calls.
+- Errors: timeouts, Codex errors and isolation leaks (a trial read a plugin not under test), left out of all scores.
 
 When comparing runs, check the plugin hash in each run's header first: the same hash means only the models or bench changed.

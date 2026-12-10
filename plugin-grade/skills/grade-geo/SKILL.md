@@ -17,6 +17,8 @@ Codex's own plugin directory ranking is not observable from here; say so if the 
 
 ## Baseline
 
+0. `PGRADE lint` first: missing keywords, short description or a "Use when ..." clause are free fixes.
+
 1. Check `[geo]` in `.plugin-grade/bench.toml` has `holdout = 0.3` (add it if missing, so later changes are judged on unseen questions).
 2. `PGRADE run --only geo,rec --tag geo-base` (estimate first, `--yes` after the user agrees). Summarize per model.
 

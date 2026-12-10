@@ -13,7 +13,7 @@ Advice comes from what happened in the traces, not from opinions about the plugi
 
 1. `PGRADE evidence [run]` (default: latest run). It writes and prints `evidence.md`: the plugin as shipped, the report card, questions where the plugin was not picked, off-topic triggers, failed checks, low rubric lines with judge evidence, cases where the plugin made things worse, and errors.
 2. Open the traces and diffs it cites for the biggest failures (paths are relative to the run folder). Read the plugin's SKILL.md files and manifest.
-3. Group failures by cause, largest first:
+3. Group failures by cause, largest first (listing findings in evidence.md count as causes too):
    - not picked (description does not name the job users ask for, or a rival's description claims it),
    - picked but wrong skill,
    - tool misuse (missing or unclear MCP tool descriptions or arguments),
