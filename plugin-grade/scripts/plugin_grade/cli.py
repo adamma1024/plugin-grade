@@ -128,8 +128,8 @@ def cmd_run(a) -> int:
         print(json.dumps({"needs_confirmation": True, **est}, indent=2))
         print("Show this estimate to the user. Re-run with --yes only after they agree.")
         return EXIT_CONFIRM
-    r = Runner(b, find_codex(), o)
-    print(f"run {r.run_id}: {len(jobs)} trials -> {r.out}")
+    r = Runner(b, find_codex(), o, log=lambda line: print(line, flush=True))
+    print(f"run {r.run_id}: {len(jobs)} trials -> {r.out}", flush=True)
     summary = r.run(jobs)
     md, h = report_mod.write(r.out)
     evidence_mod.write(r.out)

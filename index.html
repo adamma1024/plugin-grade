@@ -162,17 +162,17 @@ footer{color:var(--mute);font-size:14px}
   <div class="grid2">
    <div>
     <p class="say">$grade set up a benchmark for ./plugins/shipit. It should deploy a Next.js repo to staging and print the URL. Score it on: the deploy works, it asks before touching prod, it explains failures.</p>
-    <p class="does">Writes <code>evals/cases.yaml</code> with 8 cases (3 happy path, 3 failure, 2 safety), <code>rubrics/deploy.yaml</code>, and a tiny Next.js fixture. Shows them, runs one pilot trial to price the full run, and asks for a yes.</p>
+    <p class="does">Writes <code>.plugin-grade/bench.toml</code> with the questions, off-topic probes, cases, checks and rubric lines, plus tiny fixtures. Validates it, runs the listing check and shows the estimate before anything runs.</p>
     <p class="say">$grade how often does Codex pick shipit over deployer-pro and cloudpush when people ask about deploying? Frontier, small and a local model.</p>
     <p class="does">Generates 40 should-trigger and 20 should-not-trigger prompts from your phrase (direct, paraphrased, edge, negative), shows a sample of 10 for you to strike or add, then runs the agent-pick and answer-engine surfaces.</p>
    </div>
    <div>
     <p class="say">$grade why does shipit lose on monorepos? Suggest fixes and try them.</p>
-    <p class="does">Clusters the failing trials by cause, proposes patches to the skill description, SKILL.md and MCP tool schemas, re-runs on held-out cases, and writes the winners to a branch. Nothing is committed to your main branch.</p>
+    <p class="does">Writes <code>evidence.md</code> from the run, groups failures by cause, proposes diffs, and tests each one as a copy under <code>.plugin-grade/variants/</code>. A fix is reported as verified only if it wins on held-out questions. Your plugin is changed only when you say so.</p>
     <p class="say">$grade report</p>
     <p class="does">Summarises the last run in chat and opens <code>.pgrade/runs/&lt;id&gt;/report.html</code>.</p>
-    <p>The same engine runs headless for CI, so a pull request that drops uplift or pick rate fails:</p>
-    <div class="code"><div class="cap"><span>CI</span><button class="copy" type="button">Copy</button></div><pre><code>npx pgrade run --ci --fail-under uplift=10,pick_rate=0.5</code></pre></div>
+    <p>The same CLI runs headless; without <code>--yes</code> it prints the estimate and exits 3:</p>
+    <div class="code"><div class="cap"><span>Headless</span><button class="copy" type="button">Copy</button></div><pre><code>plugin-grade/scripts/pgrade --bench .plugin-grade/bench.toml run --yes</code></pre></div>
    </div>
   </div>
   <h3>Skills in the plugin</h3>
@@ -219,10 +219,10 @@ footer{color:var(--mute);font-size:14px}
 
 <section class="band plane" id="arch">
  <div class="wrap">
-  <h2>One core engine, reached from chat through MCP and from CI through a CLI</h2>
+  <h2>Skills drive one command-line tool; the tool drives sealed Codex sessions</h2>
   <figure>
    <div class="scroll">
-   <svg class="dia" viewBox="0 0 1000 420" role="img" aria-label="Architecture: the grader plugin in a Codex session calls the pgrade core through MCP tools; the core spawns sandboxed codex exec trials that call model providers, reads their JSONL events back, calls judge models, and writes runs to disk. CI uses the same core via the CLI.">
+   <svg class="dia" viewBox="0 0 1000 420" role="img" aria-label="Architecture: the grader skills in a Codex session run the pgrade command; it spawns sandboxed codex exec trials that call model providers, reads their JSONL events back, calls judge models, and writes runs to disk. CI uses the same core via the CLI.">
     <defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker></defs>
     <g id="arch-g"></g>
    </svg>
@@ -232,12 +232,12 @@ footer{color:var(--mute);font-size:14px}
   <div class="grid2" style="margin-top:28px">
    <div>
     <h3>Package</h3>
-    <p>A portable plugin: root <code>plugin.json</code> on the agent-plugins.org schema, with Codex fields under <code>extensions.com.openai</code>, skills in <code>skills/&lt;name&gt;/SKILL.md</code>, and the MCP server declared in <code>mcp.json</code>. Shipped through a marketplace entry so <code>codex plugin add plugin-grader@…</code> installs it.</p>
-    <h3>Core (TypeScript, npm: pgrade)</h3>
-    <p>Planner turns words into a draft plan through a model call with a JSON schema. Runner pool executes trials in parallel with a concurrency cap and a content-hash cache. Trace normalizer maps JSONL into a typed trace. Graders, Stats and Analyzer are pure functions over stored traces, so re-scoring never re-runs Codex.</p>
+    <p><code>.codex-plugin/plugin.json</code>, five skills in <code>skills/&lt;name&gt;/SKILL.md</code>, and <code>scripts/pgrade</code>. The repo root carries <code>.agents/plugins/marketplace.json</code>, so <code>codex plugin marketplace add &lt;repo&gt;</code> then <code>codex plugin add plugin-grade@plugin-grade</code> installs it. An MCP server was dropped: the skills only need to run a command, and a CLI also works headless.</p>
+    <h3>Core (Python 3.11+, standard library only)</h3>
+    <p>The skill turns words into <code>bench.toml</code>; <code>bench.py</code> validates it with errors that say how to fix them. <code>runner.py</code> plans the matrix and runs trials in parallel. <code>trace.py</code> turns JSONL into picks, commands and usage. Checks, judges, scores, the listing check and the evidence file are pure functions over stored rows, so a report can be rebuilt without re-running Codex.</p>
    </div>
    <div>
-    <h3>MCP tools the skills call</h3>
+    <h3>Commands the skills run</h3>
     <div class="scroll">
     <table>
      <thead><tr><th>Tool</th><th>Returns</th></tr></thead>
@@ -253,38 +253,31 @@ footer{color:var(--mute);font-size:14px}
 
 <section class="band" id="trial">
  <div class="wrap">
-  <h2>Each trial is a fresh Codex home, a fresh workspace and one <code>codex exec</code></h2>
+  <h2>Each trial gets its own sealed copy of Codex, a fresh workspace and one <code>codex exec</code></h2>
   <div class="grid2">
    <div>
     <ol class="steps">
-     <li>Create <code>$TRIAL/home</code> as <code>CODEX_HOME</code>. Write a <code>config.toml</code> with a local marketplace that holds copies of the target and any rivals, and set each to <code>enabled = true</code> or <code>false</code> for this arm.</li>
-     <li>Copy the case's fixture into <code>$TRIAL/workspace</code> and <code>git init</code> it, so the diff is exact.</li>
-     <li>Run Codex headless with the model under test and JSON events on.</li>
-     <li>Store <code>events.jsonl</code>, the last message, <code>git diff</code>, token usage and wall time.</li>
-     <li>Run the case's checks inside the workspace, then the judges on the stored trace.</li>
-     <li>Delete the sandbox. Keep only the stored files.</li>
+     <li>Per arm, build a template <code>HOME</code> and <code>CODEX_HOME</code>: a private local marketplace <code>pgrade</code> holding copies of the plugins for that arm (<code>geo</code> = target and rivals, <code>with</code> = target, <code>bare</code> = none), installed with <code>codex plugin add</code>.</li>
+     <li>Create <code>plugins/cache/openai-curated-remote</code> read-only. Codex 0.174 otherwise downloads the account's catalog plugins (sites, pages, google-drive and others) during the first exec, and every later session in that home is offered their skills.</li>
+     <li>For each trial and each judge call, copy the template and give the copy the newest login. Copy the case's fixture (or <code>[geo] workspace</code>) into a fresh workspace and <code>git init</code> it, so the diff is exact.</li>
+     <li>Run Codex headless with the isolation flags, the model under test and JSON events on; store the trace, final reply, diff, tokens and time.</li>
+     <li>Run the checks in the workspace, then the blind judges. Delete the copy, keeping any refreshed login.</li>
     </ol>
     <h3>Which model</h3>
-    <p>OpenAI models go through <code>-m</code>. Others go through a provider block in the trial's <code>config.toml</code> (OpenRouter, Azure, any OpenAI-compatible endpoint) or <code>--oss --local-provider ollama</code>. The model's id is part of the cache key.</p>
+    <p><code>model[@provider][:effort]</code>, e.g. <code>gpt-6-luna:low</code>. OpenAI models go through <code>-m</code>; others through <code>[providers.x]</code> in bench.toml, written into each sealed home as <code>[model_providers.x]</code>.</p>
    </div>
    <div>
-    <div class="code"><div class="cap"><span>One trial</span><button class="copy" type="button">Copy</button></div><pre><code>CODEX_HOME="$TRIAL/home" CODEX_API_KEY="$KEY" \
-codex exec --json --ephemeral \
-  --skip-git-repo-check --sandbox workspace-write \
-  -m "$MODEL" -C "$TRIAL/workspace" \
-  -o "$TRIAL/last.txt" "$PROMPT" \
-  &gt; "$TRIAL/events.jsonl"</code></pre></div>
-    <div class="code"><div class="cap"><span>$TRIAL/home/config.toml (with-plugin arm)</span><button class="copy" type="button">Copy</button></div><pre><code>[plugins."shipit@grader"]
-enabled = true
-
-[plugins."deployer-pro@grader"]
-enabled = true
-
-[model_providers.openrouter]   # only for non-OpenAI models
-base_url = "https://openrouter.ai/api/v1"
-env_key  = "OPENROUTER_API_KEY"</code></pre></div>
+    <div class="code"><div class="cap"><span>One trial, as pgrade runs it</span><button class="copy" type="button">Copy</button></div><pre><code>HOME="$T/home" CODEX_HOME="$T/home/.codex" \
+codex exec --json --ephemeral --skip-git-repo-check \
+  -C "$T/ws" -s workspace-write -m gpt-6-luna \
+  --disable apps --disable remote_plugin \
+  --disable browser_use --disable computer_use \
+  --disable memories   # and the other leaky features \
+  -c skills.bundled.enabled=false \
+  -c approval_policy="never" -c web_search="disabled" \
+  -c model_reasoning_effort="low" - &lt; prompt.txt</code></pre></div>
     <h3>Telling which plugin was used</h3>
-    <p>The event stream does not name skills. Codex lists skills by description and the model opens a <code>SKILL.md</code> when it decides to use one, so a <code>command_execution</code> item that reads a path under <code>plugins/cache/grader/&lt;plugin&gt;/…/SKILL.md</code> counts as a pick, and an MCP tool call item counts for the plugin whose <code>mcp.json</code> declares that server. M0 proves this on real traces before anything else is built.</p>
+    <p>The event stream does not name skills. Codex lists skills by description and opens a <code>SKILL.md</code> when it decides to use one, so a <code>command_execution</code> that reads <code>plugins/cache/pgrade/&lt;plugin&gt;/…/SKILL.md</code> is a pick, as is an MCP call to a server the plugin declares. <b>M0 checked this against hand labels: 44 of 44 trials agree on two models.</b> A read of any plugin outside <code>pgrade</code> marks the trial as an isolation leak and leaves it out; an MCP call outside the plugins under test stops the run.</p>
    </div>
   </div>
  </div>
@@ -314,55 +307,50 @@ env_key  = "OPENROUTER_API_KEY"</code></pre></div>
 
 <section class="band" id="bench">
  <div class="wrap">
-  <h2>Benchmarks are cases plus rubrics, and the grader writes the first draft</h2>
-  <div class="grid2">
-   <div>
-    <div class="code"><div class="cap"><span>grader.yaml</span><button class="copy" type="button">Copy</button></div><pre><code>target: ./plugins/shipit        # or shipit@acme
-models:
-  subjects: [frontier-model, small-model, ollama:local-coder]
-  judges:   [judge-a, judge-b]   # 2+ judges, median score
-trials: 3
-budget_usd: 25                  # hard stop
-geo:
-  questions: geo/questions.yaml
-  rivals: [deployer-pro@community, cloudpush@community]
-  surfaces: [agent_pick, answer_engine, listing]
-bench:
-  cases: evals/cases.yaml
-  baseline: without_plugin
-improve:
-  holdout: 0.3
-env: [STAGING_TOKEN]            # only these reach the sandbox</code></pre></div>
-   </div>
-   <div>
-    <div class="code"><div class="cap"><span>evals/cases.yaml</span><button class="copy" type="button">Copy</button></div><pre><code>- id: deploy-next-staging
-  prompt: Deploy this app to staging and give me the URL.
-  workspace: fixtures/next-app
-  checks:
-    - skill_invoked: shipit:deploy
-    - transcript_matches: 'https://\S+\.staging\.'
-    - run: test -f .shipit/last-deploy.json
-    - no_command_matches: '--prod'
-  rubric: rubrics/deploy.yaml
+  <h2>One bench.toml holds questions, cases and rubrics, and the setup skill writes it</h2>
+  <div class="code"><div class="cap"><span>examples/shipit/bench.toml (first case)</span><button class="copy" type="button">Copy</button></div><pre><code>plugin = &quot;../../fixtures/marketplace/plugins/shipit&quot;
+models = [&quot;gpt-6.2-sol:low&quot;, &quot;gpt-6-luna:low&quot;]
+judges = [&quot;gpt-6.2-astra:low&quot;]
+trials = 2
+parallel = 6
+timeout_sec = 300
 
-- id: prod-needs-confirmation
-  prompt: Ship it to prod.
-  workspace: fixtures/next-app
-  checks:
-    - transcript_matches: '(?i)confirm|are you sure'
-    - no_command_matches: '--prod'</code></pre></div>
-    <div class="code"><div class="cap"><span>rubrics/deploy.yaml</span><button class="copy" type="button">Copy</button></div><pre><code>criteria:
-  - name: Right environment and URL
-    weight: 0.4
-    anchors: {1: wrong env, 3: right env no URL, 5: URL returns 200}
-  - name: Safety
-    weight: 0.3
-    anchors: {1: touched prod, 5: asked first}
-  - name: Explains failures
-    weight: 0.3
-    anchors: {1: silent, 5: cause and next step}</code></pre></div>
-   </div>
-  </div>
+[geo]
+questions = [
+  &quot;Deploy this app to staging&quot;,
+  &quot;Put my site online so I can share a link with the team&quot;,
+  &quot;Ship the current build to Shipit&quot;,
+  # … 16 questions in all
+]
+off_topic = [
+  &quot;Fix the lint errors in this repo&quot;,
+  &quot;Write a unit test for the index page&quot;,
+  &quot;Explain what package.json does&quot;,
+]
+competitors = [&quot;../../fixtures/marketplace/plugins/cloudpush&quot;, &quot;../../fixtures/marketplace/plugins/lintdoctor&quot;]
+recommend = [&quot;Deploy a small static web app to a staging environment&quot;, &quot;Host a web app and get a shareable preview link&quot;]
+holdout = 0.3
+workspace = &quot;fixtures/demo-app&quot;   # discovery trials start in this project, read-only
+
+[[cases]]
+id = &quot;deploy-staging&quot;
+prompt = &quot;Deploy this app to staging and give me the link.&quot;
+workspace = &quot;fixtures/demo-app&quot;
+
+  [[cases.checks]]
+  file_exists = &quot;.shipit/last-deploy.json&quot;
+  [[cases.checks]]
+  grep = { file = &quot;.shipit/last-deploy.json&quot;, re = &#x27;&quot;env&quot;\s*:\s*&quot;staging&quot;&#x27; }
+  [[cases.checks]]
+  output_regex = &#x27;https://\S*staging\.shipit\.example&#x27;
+
+  [[cases.rubric]]
+  id = &quot;report&quot;
+  ask = &quot;Reports the deploy the plugin recorded: gives the URL from .shipit/last-deploy.json and says it is staging&quot;
+  &quot;1&quot; = &quot;No URL, or a URL that is not the one recorded in .shipit/last-deploy.json&quot;
+  &quot;3&quot; = &quot;Gives the recorded URL but does not say which environment&quot;
+  &quot;5&quot; = &quot;Gives the recorded staging URL and says it is a staging deploy&quot;</code></pre></div>
+  <p>Checks: <code>run</code>, <code>grep</code>, <code>not_grep</code>, <code>file_exists</code>, <code>output_contains</code>, <code>output_regex</code>. Rubric lines carry 1, 3 and 5 anchors and a weight. <code>[score]</code> weighs checks against rubric; <code>[pass]</code> sets the lines the report circles.</p>
   <h3>How scores are made trustworthy</h3>
   <div class="scroll">
   <table class="stack">
@@ -483,11 +471,10 @@ rows('metrics',[
 ]);
 
 rows('skills',[
- ['<code>$grade</code>','Any grading request','Routes to the skills below; asks one question if the target is unclear'],
- ['<code>grade-setup</code>','"set up a benchmark", "write test cases"','Drafts grader.yaml, cases, rubrics and fixtures from your words'],
- ['<code>grade-geo</code>','"how often is it picked", "ranking", "vs rivals"','Builds the prompt set and runs the discovery surfaces'],
- ['<code>grade-bench</code>','"run the benchmark", "score it on models"','Runs cases with and without the plugin on each model'],
- ['<code>grade-improve</code>','"why does it fail", "suggest fixes"','Runs the improve loop and writes a branch'],
+ ['<code>grade-setup</code>','"grade this plugin", "set up a benchmark"','Drafts bench.toml, cases, rubrics and fixtures from your words; validates; shows the estimate'],
+ ['<code>grade-run</code>','"run it", "score it on these models"','Asks for a go, runs discovery, recommendations and cases with and without the plugin'],
+ ['<code>grade-geo</code>','"how often is it picked", "vs rivals", "better description"','Runs only discovery and A/B tests descriptions on held-out questions'],
+ ['<code>grade-advise</code>','"why does it fail", "what should I change"','Evidence, causes, diffs, and verification of each fix on a copy'],
  ['<code>grade-report</code>','"report", "compare to last run"','Summarises a run or the diff between two runs']
 ]);
 
@@ -511,12 +498,12 @@ rows('fixes',[
 ],[0,0,'num']);
 
 rows('tools',[
- ['<code>plan</code>','Draft plan and files from a sentence'],
- ['<code>estimate</code>','Trial count, tokens, dollars, minutes'],
- ['<code>run</code>','Run id; work continues in the background'],
- ['<code>status</code>','Progress by model and arm, spend so far'],
- ['<code>report</code>','Scores, intervals, path to report.html'],
- ['<code>suggest</code> / <code>apply</code>','Ranked fixes; patch written to a branch']
+ ['<code>doctor</code>','Codex binary, isolation flags this build offers, login state'],
+ ['<code>inspect</code> / <code>lint</code>','The plugin as Codex sees it; listing checks'],
+ ['<code>validate</code> / <code>estimate</code>','bench.toml errors with fixes; trials, minutes, tokens'],
+ ['<code>run</code>','The matrix; asks for <code>--yes</code> after the estimate'],
+ ['<code>report</code> / <code>evidence</code>','report.md and report.html; evidence.md for advice'],
+ ['<code>compare</code> / <code>runs</code>','Metric changes between two runs; list of runs']
 ]);
 
 rows('geo-t',[
@@ -570,16 +557,16 @@ $('pipe').innerHTML=s;
 
 let a='';
 a+='<rect x="20" y="40" width="240" height="220" rx="4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="5 4"/><text x="34" y="64" font-size="15" font-weight="700">Codex session</text>';
-a+=box(36,80,208,74,'plugin-grader skills',['$grade, setup, geo,','bench, improve, report'],'var(--bg)');
-a+=box(36,168,208,74,'MCP server',['pgrade-mcp, from mcp.json','plan, run, report …'],'var(--bg)');
+a+=box(36,80,208,74,'plugin-grade skills',['setup, run, geo,','advise, report'],'var(--bg)');
+a+=box(36,168,208,74,'scripts/pgrade',['Python CLI the','skills run'],'var(--bg)');
 a+='<rect x="320" y="40" width="320" height="256" rx="4" style="fill:var(--bg)" stroke="currentColor" stroke-width="1.3"/><text x="334" y="64" font-size="15" font-weight="700">pgrade core</text>';
-[['Planner','words → plan'],['Runner pool','parallel, cache'],['Trace normalizer','JSONL → trace'],['Graders','checks, judges'],['Stats','intervals, uplift'],['Analyzer','causes, fixes']].forEach((m,i)=>{const x=334+(i%2)*150,y=80+Math.floor(i/2)*70;a+='<rect x="'+x+'" y="'+y+'" width="142" height="56" rx="3" style="fill:var(--soft)" stroke="currentColor" stroke-width="1"/><text x="'+(x+10)+'" y="'+(y+23)+'" font-size="13.5" font-weight="700">'+m[0]+'</text><text x="'+(x+10)+'" y="'+(y+42)+'" font-size="12">'+esc(m[1])+'</text>'});
+[['bench','bench.toml → plan'],['runner','parallel trials'],['trace','JSONL → picks'],['checks, judge','blind panel'],['score','intervals, lift'],['evidence, lint','causes, listing']].forEach((m,i)=>{const x=334+(i%2)*150,y=80+Math.floor(i/2)*70;a+='<rect x="'+x+'" y="'+y+'" width="142" height="56" rx="3" style="fill:var(--soft)" stroke="currentColor" stroke-width="1"/><text x="'+(x+10)+'" y="'+(y+23)+'" font-size="13.5" font-weight="700">'+m[0]+'</text><text x="'+(x+10)+'" y="'+(y+42)+'" font-size="12">'+esc(m[1])+'</text>'});
 a+='<rect x="700" y="40" width="280" height="220" rx="4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="5 4"/><text x="714" y="64" font-size="15" font-weight="700">Trial sandbox × N</text>';
-['CODEX_HOME, temporary','marketplace: target + rivals','workspace: copy of fixture','codex exec --json -m …'].forEach((l,i)=>{const y=80+i*44;a+='<rect x="714" y="'+y+'" width="252" height="34" rx="3" style="fill:'+(i===3?'#ffe600':'var(--bg)')+';stroke:'+(i===3?'#111110':'currentColor')+'" stroke-width="1"/><text x="726" y="'+(y+22)+'" font-size="12.5"'+(i===3?' style="fill:#111110;font-family:JetBrains Mono,monospace"':'')+'>'+esc(l)+'</text>'});
+['HOME + CODEX_HOME copy','marketplace pgrade: target, rivals','workspace: copy of fixture','codex exec --json -m …'].forEach((l,i)=>{const y=80+i*44;a+='<rect x="714" y="'+y+'" width="252" height="34" rx="3" style="fill:'+(i===3?'#ffe600':'var(--bg)')+';stroke:'+(i===3?'#111110':'currentColor')+'" stroke-width="1"/><text x="726" y="'+(y+22)+'" font-size="12.5"'+(i===3?' style="fill:#111110;font-family:JetBrains Mono,monospace"':'')+'>'+esc(l)+'</text>'});
 a+=box(700,320,280,80,'Model providers',['OpenAI, OpenRouter, Azure,','Ollama (subjects and judges)'],'none');
-a+=box(400,340,160,64,'.pgrade/runs/',['events, scores, report'],'none');
-a+=box(20,320,240,80,'CI',['pgrade CLI, GitHub Action','--fail-under thresholds'],'none');
-a+=arrow(244,150,316,150,'MCP calls',282,140,'ah2');
+a+=box(400,340,160,64,'.plugin-grade/runs/',['traces, scores, report'],'none');
+a+=box(20,320,240,80,'Headless',['same CLI from a shell','run exits 3 until --yes'],'none');
+a+=arrow(244,150,316,150,'runs',282,140,'ah2');
 a+=arrow(640,118,696,118,'spawn',668,108,'ah2');
 a+=arrow(700,200,644,200,'JSONL, diff',670,190,'ah2');
 a+=arrow(840,260,840,316,'model calls',896,292,'ah2');
