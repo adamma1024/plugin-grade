@@ -70,8 +70,10 @@ and then removes from the address bar. The server:
 - only opens plugin folders under `--root` (repeatable; default: the current folder);
 - runs one grading run at a time; the page shows the estimate and starts nothing until you confirm.
 
-To use a hosted copy of the page (for example on Vercel) instead, deploy `web/` and start the server
-with `--origin https://your-app.example`. Chrome and Firefox let an HTTPS page call
+A hosted copy runs at https://plugin-grade.vercel.app (Vercel project `plugin-grade`, built from
+`web/` with `web/vercel.json`). It is only the page: everything runs on your computer. Start the server
+with `--origin https://plugin-grade.vercel.app` and open the "hosted app" link it prints. To deploy
+again: `cd web && vercel build --prod && vercel deploy --prebuilt --prod`. Chrome and Firefox let an HTTPS page call
 `http://127.0.0.1`; Chrome may ask to allow local network access. Safari blocks it, so use the page
 served by `pgrade serve` there.
 

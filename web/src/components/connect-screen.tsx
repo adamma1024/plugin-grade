@@ -15,6 +15,9 @@ export function ConnectScreen({ initial, error, busy, onConnect }: {
 }) {
   const [url, setUrl] = useState(initial?.url ?? sameOriginUrl())
   const [token, setToken] = useState(initial?.token ?? '')
+  // A hosted copy (e.g. on Vercel) still talks to the grader on this computer; the grader must allow its origin.
+  const hosted = !['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)
+  const command = `~/.codex/plugins/cache/plugin-grade/plugin-grade/*/scripts/pgrade serve --root ~/my-plugins${hosted ? ` --origin ${window.location.origin}` : ''}`
   return (
     <div className="flex min-h-svh items-center justify-center bg-muted/30 p-6">
       <Card className="w-full max-w-lg">
@@ -33,8 +36,17 @@ export function ConnectScreen({ initial, error, busy, onConnect }: {
           <CardContent className="space-y-4">
             <div className="space-y-1.5 rounded-lg bg-muted p-3 text-sm">
               <p className="font-medium">1. Start the grader in the folder with your plugins</p>
-              <pre className="overflow-x-auto rounded bg-background px-2 py-1.5 font-mono text-xs">pgrade serve --root ~/my-plugins</pre>
-              <p className="text-muted-foreground">It prints a link that fills in this form. Or paste the address and token below.</p>
+              <pre className="overflow-x-auto rounded bg-background px-2 py-1.5 font-mono text-xs">{command}</pre>
+              <p className="text-muted-foreground">
+                Needs the plugin-grade Codex plugin installed. It prints a link that fills in this form. Or paste the address and token below.
+              </p>
+              {hosted && (
+                <p className="text-muted-foreground">
+                  This page runs in your browser and only talks to the grader on your computer (127.0.0.1); nothing is sent to
+                  this site. Use Chrome or Firefox and allow local network access if asked. Safari blocks it: use the page the
+                  grader serves instead.
+                </p>
+              )}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="url">Server address</Label>
