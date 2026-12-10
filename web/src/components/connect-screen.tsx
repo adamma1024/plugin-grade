@@ -15,9 +15,11 @@ export function ConnectScreen({ initial, error, busy, onConnect }: {
 }) {
   const [url, setUrl] = useState(initial?.url ?? sameOriginUrl())
   const [token, setToken] = useState(initial?.token ?? '')
+  const [useToken, setUseToken] = useState(!!initial?.token)
   // A hosted copy (e.g. on Vercel) still talks to the grader on this computer; the grader must allow its origin.
   const hosted = !['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)
   const command = `~/.codex/plugins/cache/plugin-grade/plugin-grade/*/scripts/pgrade serve --root ~/my-plugins${hosted ? ` --origin ${window.location.origin}` : ''}`
+  const ready = !!url.trim() && (!useToken || !!token.trim())
   return (
     <div className="flex min-h-svh items-center justify-center bg-muted/30 p-6">
       <Card className="w-full max-w-lg">
@@ -30,15 +32,17 @@ export function ConnectScreen({ initial, error, busy, onConnect }: {
         <form
           onSubmit={(e) => {
             e.preventDefault()
-            onConnect({ url: url.trim(), token: token.trim() })
+            onConnect(useToken && token.trim() ? { url: url.trim(), token: token.trim() } : { url: url.trim() })
           }}
         >
           <CardContent className="space-y-4">
             <div className="space-y-1.5 rounded-lg bg-muted p-3 text-sm">
               <p className="font-medium">1. Start the grader in the folder with your plugins</p>
               <pre className="overflow-x-auto rounded bg-background px-2 py-1.5 font-mono text-xs">{command}</pre>
+              <p className="font-medium">2. Connect, then press Allow</p>
               <p className="text-muted-foreground">
-                Needs the plugin-grade Codex plugin installed. It prints a link that fills in this form. Or paste the address and token below.
+                The grader shows which Codex account it uses and asks you to allow this page. No token to copy: the
+                sign-in is saved in this browser.
               </p>
               {hosted && (
                 <p className="text-muted-foreground">
@@ -52,10 +56,19 @@ export function ConnectScreen({ initial, error, busy, onConnect }: {
               <Label htmlFor="url">Server address</Label>
               <Input id="url" value={url} onChange={(e) => setUrl(e.target.value)} className="font-mono text-xs" />
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="token">Token</Label>
-              <Input id="token" value={token} onChange={(e) => setToken(e.target.value)} type="password" autoComplete="off" className="font-mono text-xs" />
-            </div>
+            {useToken ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="token">Fixed token</Label>
+                <Input id="token" value={token} onChange={(e) => setToken(e.target.value)} type="password" autoComplete="off" className="font-mono text-xs" />
+                <button type="button" className="text-xs text-muted-foreground underline underline-offset-2" onClick={() => setUseToken(false)}>
+                  Sign in with Codex instead
+                </button>
+              </div>
+            ) : (
+              <button type="button" className="text-xs text-muted-foreground underline underline-offset-2" onClick={() => setUseToken(true)}>
+                Started the grader with --token? Use it instead
+              </button>
+            )}
             {error && (
               <Alert variant="destructive">
                 <AlertDescription>{error}</AlertDescription>
@@ -63,9 +76,9 @@ export function ConnectScreen({ initial, error, busy, onConnect }: {
             )}
           </CardContent>
           <CardFooter className="mt-4">
-            <Button type="submit" className="w-full" disabled={busy || !url.trim() || !token.trim()}>
+            <Button type="submit" className="w-full" disabled={busy || !ready}>
               {busy && <Loader2Icon className="animate-spin" />}
-              {busy ? 'Connecting…' : 'Connect'}
+              {busy ? 'Connecting…' : useToken ? 'Connect' : 'Connect with Codex'}
             </Button>
           </CardFooter>
         </form>

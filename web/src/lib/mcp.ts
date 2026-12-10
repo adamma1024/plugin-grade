@@ -1,26 +1,29 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js'
+import { BrowserOAuthProvider } from './oauth'
 
-export type Connection = { url: string; token: string }
+/** token: an optional fixed token (`pgrade serve --token`); without it the page signs in with OAuth. */
+export type Connection = { url: string; token?: string }
 
 const KEY = 'plugin-grade.connection'
 
-/** Read `#mcp=...&token=...` (printed by `pgrade serve`), then fall back to what was saved. */
+/** Read `#mcp=...` (and an optional `&token=`) printed by `pgrade serve`, then fall back to what was saved. */
 export function initialConnection(): Connection | null {
   const hash = new URLSearchParams(window.location.hash.slice(1))
-  const token = hash.get('token')
-  if (token) {
-    const asked = hash.get('mcp')
+  const token = hash.get('token') || undefined
+  const asked = hash.get('mcp')
+  if (token || asked) {
     // regression: a crafted link could point the app at another server, which then received every saved bench.
     const url = asked && isLoopback(asked) ? asked : sameOriginUrl()
-    const conn = { url, token }
+    const conn: Connection = token ? { url, token } : { url }
     localStorage.setItem(KEY, JSON.stringify(conn))
     history.replaceState(null, '', window.location.pathname + window.location.search) // keep the token out of history
     return conn
   }
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) || 'null')
-    if (saved && typeof saved.url === 'string' && typeof saved.token === 'string') return saved
+    if (saved && typeof saved.url === 'string') return typeof saved.token === 'string' && saved.token ? saved : { url: saved.url }
   } catch {
     /* a corrupt entry is the same as none */
   }
@@ -47,9 +50,13 @@ export function saveConnection(c: Connection) {
   localStorage.setItem(KEY, JSON.stringify(c))
 }
 
-export function forgetConnection() {
+export async function forgetConnection(c: Connection | null) {
   localStorage.removeItem(KEY)
+  if (c && !c.token) await new BrowserOAuthProvider(c.url).signOut()
 }
+
+/** Thrown when the browser is leaving for the consent page; nothing to show. */
+export class Redirecting extends Error {}
 
 export class ToolError extends Error {}
 
@@ -66,23 +73,56 @@ export class GradeClient {
     return this.conn.url
   }
 
-  static async connect(conn: Connection): Promise<GradeClient> {
+  private static transport(conn: Connection, freshSignIn = true) {
     let url: URL
     try {
       url = new URL(conn.url)
     } catch {
       throw new Error(`"${conn.url}" is not a URL. It looks like http://127.0.0.1:8765/mcp`)
     }
-    const transport = new StreamableHTTPClientTransport(url, {
-      requestInit: { headers: { Authorization: `Bearer ${conn.token}` } },
-    })
-    const client = new Client({ name: 'plugin-grade-web', version: '0.2.0' })
+    if (conn.token) {
+      return new StreamableHTTPClientTransport(url, { requestInit: { headers: { Authorization: `Bearer ${conn.token}` } } })
+    }
+    const provider = new BrowserOAuthProvider(conn.url)
+    // A fresh sign-in registers again, so a server whose sign-in data was wiped never sees a stale client id.
+    // regression: not on the way back from the consent page, where the code belongs to the client just registered.
+    if (freshSignIn && !provider.hasTokens()) provider.invalidateCredentials('client')
+    return new StreamableHTTPClientTransport(url, { authProvider: provider })
+  }
+
+  /** Connect; with OAuth and no valid sign-in this sends the browser to the consent page and throws Redirecting. */
+  static async connect(conn: Connection): Promise<GradeClient> {
+    const transport = GradeClient.transport(conn)
+    const client = new Client({ name: 'plugin-grade-web', version: '0.3.0' })
     try {
       await client.connect(transport)
     } catch (e) {
+      if (e instanceof UnauthorizedError && !conn.token) throw new Redirecting('signing in')
       throw new Error(explain(e, conn.url))
     }
     return new GradeClient(client, conn)
+  }
+
+  /** Back from the consent page: check the state, trade the code for tokens, then connect. */
+  static async finishSignIn(url: string, params: URLSearchParams): Promise<GradeClient> {
+    const provider = new BrowserOAuthProvider(url)
+    const error = params.get('error')
+    if (error) {
+      throw new Error(error === 'access_denied' ? 'You chose Cancel on the consent page. Connect again when you are ready.'
+        : `Sign-in failed: ${params.get('error_description') || error}`)
+    }
+    const code = params.get('code')
+    if (!code) throw new Error('The consent page came back without a code. Connect again.')
+    if (!params.get('state') || params.get('state') !== provider.expectedState()) {
+      throw new Error('The sign-in answer does not match the request this page sent (state). Connect again.')
+    }
+    const transport = GradeClient.transport({ url }, false)
+    try {
+      await transport.finishAuth(code)
+    } catch (e) {
+      throw new Error(`Sign-in failed: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    return GradeClient.connect({ url })
   }
 
   /** Call a tool and return its structured result; tool errors become ToolError with the server's words. */
@@ -107,7 +147,7 @@ export class GradeClient {
 
 function explain(e: unknown, url: string): string {
   const msg = e instanceof Error ? e.message : String(e)
-  if (/401/.test(msg)) return 'The server refused the token. Copy the current token from the `pgrade serve` output.'
+  if (/401|invalid_token|Unauthorized/i.test(msg)) return 'The server refused the sign-in. Connect again (and check the token if you used one).'
   if (/403/.test(msg)) return `The server refused this page (${window.location.origin}). Restart it with --origin ${window.location.origin}`
   if (/Failed to fetch|NetworkError|Load failed/i.test(msg))
     return `Can't reach ${url}. Start it with \`pgrade serve\` and check the port. If the browser asked about local network access, allow it.`

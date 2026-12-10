@@ -10,7 +10,8 @@ import { RunDock } from '@/components/run-dock'
 import { Sidebar } from '@/features/sidebar'
 import { PluginWorkspace } from '@/features/workspace'
 import { GradeProvider } from '@/lib/grade-context'
-import { GradeClient, forgetConnection, initialConnection, saveConnection, type Connection } from '@/lib/mcp'
+import { GradeClient, Redirecting, forgetConnection, initialConnection, saveConnection, type Connection } from '@/lib/mcp'
+import { clearPendingSignIn, pendingSignIn } from '@/lib/oauth'
 
 const LAST = 'plugin-grade.last-plugin'
 
@@ -21,23 +22,34 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const tried = useRef(false)
 
-  const connect = useCallback(async (c: Connection) => {
+  const [conn, setConn] = useState<Connection | null>(initial)
+
+  const connect = useCallback(async (c: Connection, start?: () => Promise<GradeClient>) => {
     setBusy(true)
     setError(null)
     try {
-      const gc = await GradeClient.connect(c)
+      const gc = await (start ? start() : GradeClient.connect(c))
       saveConnection(c)
+      setConn(c)
       setClient(gc)
+      setBusy(false)
     } catch (e) {
+      if (e instanceof Redirecting) return // leaving for the consent page; keep the spinner
       setError(e instanceof Error ? e.message : String(e))
-    } finally {
       setBusy(false)
     }
   }, [])
 
   useEffect(() => {
-    if (initial && !tried.current) {
-      tried.current = true
+    if (tried.current) return
+    tried.current = true
+    const returning = pendingSignIn()
+    if (returning) {
+      // Back from the consent page: /oauth/callback?code=...&state=...
+      const params = new URLSearchParams(window.location.search)
+      clearPendingSignIn()
+      void connect({ url: returning }, () => GradeClient.finishSignIn(returning, params))
+    } else if (initial) {
       void connect(initial)
     }
   }, [initial, connect])
@@ -45,7 +57,8 @@ export default function App() {
   // regression: pasting a new `#token=` link into an open tab changes only the hash, which does not reload the page.
   useEffect(() => {
     const onHash = () => {
-      if (!new URLSearchParams(window.location.hash.slice(1)).get('token')) return
+      const h = new URLSearchParams(window.location.hash.slice(1))
+      if (!h.get('token') && !h.get('mcp')) return
       const c = initialConnection()
       if (c) {
         void client?.close()
@@ -59,9 +72,9 @@ export default function App() {
 
   const disconnect = useCallback(() => {
     void client?.close()
-    forgetConnection()
+    void forgetConnection(conn)
     setClient(null)
-  }, [client])
+  }, [client, conn])
 
   return (
     <TooltipProvider delayDuration={200}>
@@ -72,7 +85,7 @@ export default function App() {
           <RunDock />
         </GradeProvider>
       ) : (
-        <ConnectScreen initial={initial} error={error} busy={busy} onConnect={connect} />
+        <ConnectScreen initial={conn} error={error} busy={busy} onConnect={(c) => void connect(c)} />
       )}
       <Toaster position="top-center" />
     </TooltipProvider>

@@ -194,7 +194,6 @@ WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
 
 
 def cmd_serve(a) -> int:
-    import secrets as _secrets
     import threading
     import webbrowser
     from . import mcp_server
@@ -202,23 +201,25 @@ def cmd_serve(a) -> int:
     for r in roots:
         if not r.is_dir():
             raise FileNotFoundError(f"--root {r} is not a folder")
-    token = a.token or _secrets.token_urlsafe(24)
+    token = a.token  # optional: browsers and MCP clients sign in with OAuth (your Codex login)
     static = Path(a.web).resolve() if a.web else (WEB_DIST if (WEB_DIST / "index.html").is_file() else None)
     server = mcp_server.Server(roots=roots)
     http = mcp_server.HttpServer(server, port=a.port, token=token, origins=a.origin or [], static_dir=static)
     mcp_url = f"http://127.0.0.1:{http.port}/mcp"
     from urllib.parse import quote
-    frag = f"#mcp={quote(mcp_url, safe='')}&token={quote(token, safe='')}"
+    frag = f"#mcp={quote(mcp_url, safe='')}" + (f"&token={quote(token, safe='')}" if token else "")
     print(f"plugin-grade MCP server on {mcp_url}")
     print(f"folders it may use: {', '.join(map(str, roots))}")
-    print(f"token: {token}")
+    print("sign-in: OAuth with your Codex login (the page asks you to Allow once)"
+          + (f"; fixed token also accepted: {token}" if token else ""))
     if static:
         print(f"web app: http://127.0.0.1:{http.port}/{frag}")
     for o in a.origin or []:
         print(f"hosted app: {o.rstrip('/')}/{frag}")
     print("Ctrl-C stops the server (and any run it started).", flush=True)
-    if a.open and static:
-        threading.Timer(0.5, lambda: webbrowser.open(f"http://127.0.0.1:{http.port}/{frag}")).start()
+    first = f"{a.origin[0].rstrip('/')}/{frag}" if a.origin else (f"http://127.0.0.1:{http.port}/{frag}" if static else None)
+    if a.open and first:
+        threading.Timer(0.5, lambda: webbrowser.open(first)).start()
     try:
         http.serve_forever()
     except KeyboardInterrupt:
@@ -267,7 +268,7 @@ def main(argv=None) -> int:
     s.add_argument("--port", type=int, default=8765)
     s.add_argument("--root", action="append", help="folder with your plugins (repeatable; default: current folder)")
     s.add_argument("--origin", action="append", help="hosted web app origin allowed to call it, e.g. https://plugin-grade.vercel.app")
-    s.add_argument("--token", help="fixed token (default: a new random one each start)")
+    s.add_argument("--token", help="also accept this fixed bearer token (for headless clients; browsers sign in with OAuth)")
     s.add_argument("--web", help="serve this built web app folder (default: plugin-grade/web/dist when built)")
     s.add_argument("--open", action="store_true", help="open the web app in the browser")
     a = ap.parse_args(argv)

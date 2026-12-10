@@ -25,10 +25,11 @@ import uuid
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from . import bench as bench_mod
 from . import lint as lint_mod
+from . import oauth as oauth_mod
 from . import plugin as plugin_mod
 from . import report as report_mod
 from . import score as score_mod
@@ -688,10 +689,11 @@ class HttpServer:
     """Streamable HTTP (JSON responses, no server-sent stream) on 127.0.0.1 only."""
 
     def __init__(self, server: Server, port: int = 8765, token: str | None = None, origins: list[str] | None = None,
-                 static_dir: Path | None = None):
+                 static_dir: Path | None = None, oauth: oauth_mod.OAuth | None = None):
         self.server = server
-        self.token = token or secrets.token_urlsafe(24)
+        self.token = token  # optional fixed token (headless clients); browsers sign in with OAuth
         self.origins = {o.rstrip("/") for o in (origins or [])}
+        self.oauth = oauth or oauth_mod.OAuth(self.origin_allowed, roots=server.roots)
         self.static_dir = Path(static_dir).resolve() if static_dir else None
         self.sessions: set[str] = set()
         outer = self
@@ -709,27 +711,33 @@ class HttpServer:
                 if o is None:
                     return True, None
                 o = o.rstrip("/")
-                if o in outer.origins:
-                    return True, o
-                u = urlsplit(o)
-                if u.scheme in ("http", "https") and u.hostname in ("127.0.0.1", "localhost", "::1"):
-                    return True, o
-                return False, o
+                return outer.origin_allowed(o), o
+
+            def _base(self) -> str:
+                """This server as the client addressed it (Host is already checked to be loopback)."""
+                return f"http://{(self.headers.get('Host') or f'127.0.0.1:{outer.port}').lower()}"
 
             def _host_ok(self) -> bool:
                 h = (self.headers.get("Host") or "").lower()
                 return any(h == f"{n}:{outer.port}" or h == n for n in LOCAL_HOSTS)
 
-            def _auth_ok(self) -> bool:
+            def _auth(self) -> tuple[bool, str | None]:
+                """(ok, why not). why is None when no token was sent at all."""
                 got = self.headers.get("Authorization") or ""
-                return got.startswith("Bearer ") and hmac.compare_digest(got[7:].strip().encode(), outer.token.encode())
+                if not got.startswith("Bearer "):
+                    return False, None
+                raw = got[7:].strip()
+                if outer.token and hmac.compare_digest(raw.encode(), outer.token.encode()):
+                    return True, None
+                why = outer.oauth.check(raw)
+                return why is None, why
 
             def _send(self, code, body=b"", ctype="application/json", origin=None, extra=None):
                 self.send_response(code)
                 if origin:
                     self.send_header("Access-Control-Allow-Origin", origin)
                     self.send_header("Vary", "Origin")
-                    self.send_header("Access-Control-Expose-Headers", "Mcp-Session-Id, Mcp-Protocol-Version")
+                    self.send_header("Access-Control-Expose-Headers", "Mcp-Session-Id, Mcp-Protocol-Version, WWW-Authenticate")
                 for k, v in (extra or {}).items():
                     self.send_header(k, v)
                 if body:
@@ -748,11 +756,79 @@ class HttpServer:
                 if not ok:
                     self._send(403, b'{"error":"origin not allowed"}')
                     return False, None
-                if need_auth and not self._auth_ok():
-                    self._send(401, b'{"error":"missing or wrong token"}', origin=origin,
-                               extra={"WWW-Authenticate": 'Bearer realm="plugin-grade"'})
-                    return False, None
+                if need_auth:
+                    ok, why = self._auth()
+                    if not ok:
+                        # MCP authorization: point the client at the resource metadata so it can sign in.
+                        chal = f'Bearer resource_metadata="{self._base()}/.well-known/oauth-protected-resource/mcp"'
+                        if why:
+                            chal += ', error="invalid_token", error_description="' + why.replace('"', "'") + '"'
+                        body = {"error": "invalid_token" if why else "unauthorized",
+                                "error_description": why or "sign in: connect from the plugin-grade page or an MCP client with OAuth"}
+                        self._send(401, json.dumps(body).encode(), origin=origin, extra={"WWW-Authenticate": chal})
+                        return False, None
                 return True, origin
+
+            def _read_body(self, limit=64_000) -> bytes | None:
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    n = -1
+                if n < 0 or n > limit:
+                    return None
+                return self.rfile.read(n)
+
+            def _html(self, code, page: str, headers: dict):
+                body = page.encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _oauth_post(self, path) -> None:
+                ok, origin = self._gate(need_auth=False)
+                if not ok:
+                    return
+                raw = self._read_body()
+                if raw is None:
+                    self._send(413, b'{"error":"invalid_request","error_description":"body too large"}', origin=origin)
+                    return
+                o = outer.oauth
+                try:
+                    if path == "/authorize" or path == "/oauth/codex-login":
+                        # Only the consent page itself may press Allow or start a sign-in (no other site, no form post).
+                        if origin != self._base():
+                            self._send(403, b'{"error":"access_denied","error_description":"only the consent page can do this"}')
+                            return
+                        if path == "/oauth/codex-login":
+                            self._send(200, json.dumps({"message": outer.oauth.account.start_login() + "."}).encode())
+                            return
+                        code, page, headers = o.decide(dict(parse_qsl(raw.decode("utf-8", "replace"))))
+                        if code == 302:
+                            self._send(302, extra=headers)
+                        else:
+                            self._html(code, page, headers)
+                        return
+                    if path == "/register":
+                        try:
+                            meta = json.loads(raw or b"null")
+                        except ValueError:
+                            meta = None
+                        self._send(201, json.dumps(o.register(meta)).encode(), origin=origin)
+                        return
+                    form = dict(parse_qsl(raw.decode("utf-8", "replace")))
+                    if path == "/token":
+                        self._send(200, json.dumps(o.token(form)).encode(), origin=origin, extra={"Pragma": "no-cache"})
+                    else:  # /revoke (RFC 7009 answers 200 whether or not the token existed)
+                        o.revoke(form)
+                        self._send(200, b"{}", origin=origin)
+                except oauth_mod.OAuthError as e:
+                    self._send(e.status, json.dumps(e.body()).encode(), origin=origin)
 
             # -- methods
             def do_OPTIONS(self):
@@ -766,6 +842,9 @@ class HttpServer:
                 self._send(204, origin=origin, extra=extra)
 
             def do_POST(self):
+                if urlsplit(self.path).path in ("/register", "/token", "/revoke", "/authorize", "/oauth/codex-login"):
+                    self._oauth_post(urlsplit(self.path).path)
+                    return
                 if urlsplit(self.path).path != "/mcp":
                     ok, _ = self._gate(need_auth=False)
                     if ok:
@@ -824,6 +903,26 @@ class HttpServer:
                 if path == "/health":
                     self._send(200, json.dumps({"ok": True, "server": "plugin-grade", "version": VERSION}).encode(), origin=origin)
                     return
+                if path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"):
+                    self._send(200, json.dumps(outer.oauth.resource_metadata(self._base())).encode(), origin=origin)
+                    return
+                if path in ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
+                    self._send(200, json.dumps(outer.oauth.server_metadata(self._base())).encode(), origin=origin)
+                    return
+                if path == "/authorize":
+                    code, page, headers = outer.oauth.authorize(dict(parse_qsl(urlsplit(self.path).query)), self._base())
+                    if code == 302:
+                        self._send(302, extra=headers)
+                    else:
+                        self._html(code, page, headers)
+                    return
+                if path == "/oauth/codex-status":
+                    if origin not in (None, self._base()):
+                        self._send(403, b'{"error":"origin not allowed"}')
+                        return
+                    a = outer.oauth.account.current()
+                    self._send(200, json.dumps({"signed_in": bool(a.get("signed_in"))}).encode())
+                    return
                 if not outer.static_dir:
                     self._send(404, b'{"error":"not found"}')
                     return
@@ -852,6 +951,14 @@ class HttpServer:
         self.httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
+
+    def origin_allowed(self, origin: str) -> bool:
+        """Origins that may call this server from a browser: loopback pages and the ones given with --origin."""
+        origin = origin.rstrip("/")
+        if origin in self.origins:
+            return True
+        u = urlsplit(origin)
+        return u.scheme in ("http", "https") and u.hostname in ("127.0.0.1", "localhost", "::1")
 
     def serve_forever(self):
         self.httpd.serve_forever(poll_interval=0.2)
