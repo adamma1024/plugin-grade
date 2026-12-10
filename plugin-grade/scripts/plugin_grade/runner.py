@@ -387,6 +387,14 @@ class Runner:
             return
         pool.shutdown(wait=True)
 
+    def request_stop(self, reason: str = "stopped from the web app") -> None:
+        """Stop from another thread (the MCP server): queued trials are skipped, live sessions end,
+        judging is skipped, and the partial results are still scored and written."""
+        self.stop_reason = self.stop_reason or reason
+        self.stop.set()
+        self.log(f"stopping: {reason}. Cancelling queued trials and stopping running sessions...")
+        kill_all()
+
     # -- whole run -------------------------------------------------------------
     def run(self, jobs: list[Job]) -> dict:
         self.out.mkdir(parents=True, exist_ok=True)

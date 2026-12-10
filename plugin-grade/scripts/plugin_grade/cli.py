@@ -184,6 +184,50 @@ def cmd_runs(a) -> int:
     return 0
 
 
+def cmd_mcp(a) -> int:
+    from . import mcp_server
+    return mcp_server.serve_stdio(mcp_server.Server(roots=[Path(r) for r in a.root] or None))
+
+
+WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
+
+
+def cmd_serve(a) -> int:
+    import secrets as _secrets
+    import threading
+    import webbrowser
+    from . import mcp_server
+    roots = [Path(r).expanduser().resolve() for r in (a.root or [str(Path.cwd())])]
+    for r in roots:
+        if not r.is_dir():
+            raise FileNotFoundError(f"--root {r} is not a folder")
+    token = a.token or _secrets.token_urlsafe(24)
+    static = Path(a.web).resolve() if a.web else (WEB_DIST if (WEB_DIST / "index.html").is_file() else None)
+    server = mcp_server.Server(roots=roots)
+    http = mcp_server.HttpServer(server, port=a.port, token=token, origins=a.origin or [], static_dir=static)
+    mcp_url = f"http://127.0.0.1:{http.port}/mcp"
+    from urllib.parse import quote
+    frag = f"#mcp={quote(mcp_url, safe='')}&token={quote(token, safe='')}"
+    print(f"plugin-grade MCP server on {mcp_url}")
+    print(f"folders it may use: {', '.join(map(str, roots))}")
+    print(f"token: {token}")
+    if static:
+        print(f"web app: http://127.0.0.1:{http.port}/{frag}")
+    for o in a.origin or []:
+        print(f"hosted app: {o.rstrip('/')}/{frag}")
+    print("Ctrl-C stops the server (and any run it started).", flush=True)
+    if a.open and static:
+        threading.Timer(0.5, lambda: webbrowser.open(f"http://127.0.0.1:{http.port}/{frag}")).start()
+    try:
+        http.serve_forever()
+    except KeyboardInterrupt:
+        print("stopping...", flush=True)
+    finally:
+        server.runs.stop_all()
+        http.shutdown()
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="pgrade", description="Grade a Codex plugin across models.")
     ap.add_argument("--bench", help="path to bench.toml (default: .plugin-grade/bench.toml here or above)")
@@ -216,11 +260,20 @@ def main(argv=None) -> int:
     s.add_argument("before")
     s.add_argument("after", nargs="?", default="latest")
     sub.add_parser("runs", help="list finished runs")
+    s = sub.add_parser("mcp", help="run as an MCP server on stdio (for Codex and other MCP clients)")
+    s.add_argument("--root", action="append", default=[], help="only allow plugin folders under this folder (repeatable)")
+    s = sub.add_parser("serve", help="run the MCP server over HTTP on 127.0.0.1 for the web app")
+    s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--root", action="append", help="folder with your plugins (repeatable; default: current folder)")
+    s.add_argument("--origin", action="append", help="hosted web app origin allowed to call it, e.g. https://plugin-grade.vercel.app")
+    s.add_argument("--token", help="fixed token (default: a new random one each start)")
+    s.add_argument("--web", help="serve this built web app folder (default: plugin-grade/web/dist when built)")
+    s.add_argument("--open", action="store_true", help="open the web app in the browser")
     a = ap.parse_args(argv)
     try:
         return {"doctor": cmd_doctor, "inspect": cmd_inspect, "validate": cmd_validate, "lint": cmd_lint, "estimate": cmd_estimate,
                 "run": cmd_run, "report": cmd_report, "evidence": cmd_evidence, "compare": cmd_compare,
-                "runs": cmd_runs}[a.cmd](a)
+                "runs": cmd_runs, "mcp": cmd_mcp, "serve": cmd_serve}[a.cmd](a)
     except (bench_mod.BenchError, plugin_mod.PluginError, CodexError, FileNotFoundError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
