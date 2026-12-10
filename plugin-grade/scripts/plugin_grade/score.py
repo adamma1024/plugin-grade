@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import random
 from collections import defaultdict
 
 
@@ -27,6 +28,39 @@ def wilson(k: int, n: int) -> tuple[float | None, float | None, float | None]:
     centre = (p + z * z / (2 * n)) / den
     half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
     return 100 * p, 100 * max(0.0, centre - half), 100 * min(1.0, centre + half)
+
+
+def paired_lift(withs: list[dict], withouts: list[dict], draws: int = 2000, seed: int = 7) -> dict | None:
+    """Lift = mean over cases of (case mean with plugin - case mean without), same model.
+
+    95% interval from a two-stage bootstrap: resample cases, then trials inside each arm of
+    each case. Pairing by case removes case difficulty from the noise, which an unpaired
+    interval over all trials does not. Fixed seed, so a report never changes on re-render.
+    """
+    by_case: dict = defaultdict(lambda: ([], []))
+    for r in withs:
+        by_case[r["item"]][0].append(r["score"])
+    for r in withouts:
+        by_case[r["item"]][1].append(r["score"])
+    pairs = [(w, wo) for w, wo in by_case.values() if w and wo]
+    if not pairs:
+        return None
+    mean = sum(sum(w) / len(w) - sum(wo) / len(wo) for w, wo in pairs) / len(pairs)
+    n_trials = sum(len(w) + len(wo) for w, wo in pairs)
+    if n_trials <= 2 * len(pairs) and len(pairs) < 2:
+        return {"mean": mean, "lo": None, "hi": None, "half": None, "verdict": "tie", "cases": len(pairs)}
+    rng = random.Random(seed)
+    stats = []
+    for _ in range(draws):
+        acc = 0.0
+        for _ in range(len(pairs)):
+            w, wo = pairs[rng.randrange(len(pairs))]
+            acc += sum(rng.choice(w) for _ in w) / len(w) - sum(rng.choice(wo) for _ in wo) / len(wo)
+        stats.append(acc / len(pairs))
+    stats.sort()
+    lo, hi = stats[int(0.025 * draws)], stats[int(0.975 * draws) - 1]
+    verdict = "gain" if lo > 0 else "loss" if hi < 0 else "tie"
+    return {"mean": mean, "lo": lo, "hi": hi, "half": None, "verdict": verdict, "cases": len(pairs)}
 
 
 def row_score(check_rate: float | None, rubric: float | None, weights: dict) -> float | None:
@@ -91,13 +125,9 @@ def summarize(rows: list[dict], models: list[str], target: str, pass_lines: dict
             mean, half = mean_ci([r["score"] for r in withouts])
             res["score_without"] = {"mean": mean, "half": half, "n": len(withouts)}
         if withs and withouts:
-            a, b = res["score"], res["score_without"]
-            lift = a["mean"] - b["mean"]
-            half = math.sqrt((a["half"] or 0) ** 2 + (b["half"] or 0) ** 2) if a["half"] is not None and b["half"] is not None else None
-            verdict = "tie"
-            if half is not None:
-                verdict = "gain" if lift - half > 0 else "loss" if lift + half < 0 else "tie"
-            res["lift"] = {"mean": lift, "half": half, "verdict": verdict}
+            lift = paired_lift(withs, withouts)
+            if lift:
+                res["lift"] = lift
         tok = [r["tokens"] for r in rs if ok(r) and r.get("tokens") is not None]
         sec = [r["seconds"] for r in rs if ok(r) and r.get("seconds") is not None]
         res["tokens"] = sum(tok) / len(tok) if tok else None

@@ -14,6 +14,7 @@ import os
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -29,6 +30,11 @@ ISOLATION_DISABLE = (
     "apps", "remote_plugin", "browser_use", "browser_use_external", "computer_use",
     "image_generation", "in_app_browser", "multi_agent", "goals", "tool_suggest", "memories",
 )
+# Account catalog plugins that Codex 0.174 downloads into plugins/cache during the first exec,
+# even with remote_plugin disabled. Later sessions in that home are then offered their skills
+# (sites, pages, google-drive, ...), which compete with the plugins under test. No config key
+# turns the sync off, so the folder is created read-only before any exec and the sync fails.
+BLOCKED_CACHES = ("openai-curated-remote",)
 # These must be switchable, or the run is refused: they are the ones that leak.
 REQUIRED_DISABLE = ("apps", "remote_plugin")
 
@@ -117,7 +123,9 @@ class AuthBridge:
         self.source = (source_home or user_codex_home()) / "auth.json"
         self.api_key = bool(os.environ.get("CODEX_API_KEY"))
         self.snapshot: str | None = None
+        self.best: str | None = None       # newest refreshed login seen in any copy
         self.copies: list[Path] = []
+        self.lock = threading.Lock()
 
     def preflight(self) -> list[str]:
         if self.api_key:
@@ -132,28 +140,47 @@ class AuthBridge:
         return notes
 
     def give(self, codex_home: Path) -> None:
+        """Write the newest login we know into a sealed home (refresh tokens rotate)."""
         if self.api_key:
             return
-        text = self.source.read_text()
-        if self.snapshot is None:
-            self.snapshot = text
-        dest = codex_home / "auth.json"
-        dest.write_text(text)
-        os.chmod(dest, 0o600)
-        self.copies.append(dest)
+        with self.lock:
+            if self.snapshot is None:
+                self.snapshot = self.source.read_text()
+            text = self.best or self.snapshot
+            dest = codex_home / "auth.json"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(text)
+            os.chmod(dest, 0o600)
+            if dest not in self.copies:
+                self.copies.append(dest)
+
+    def _consider(self, text: str) -> None:
+        lr = _last_refresh(text)
+        cur = _last_refresh(self.best or self.snapshot or "")
+        if text != self.snapshot and lr and (cur is None or lr > cur):
+            self.best = text
+
+    def sync_one(self, copy: Path) -> None:
+        """Remember a refreshed login from a copy that is about to be deleted."""
+        with self.lock:
+            if copy.is_file():
+                self._consider(copy.read_text())
+            try:
+                copy.unlink()
+            except FileNotFoundError:
+                pass
+            if copy in self.copies:
+                self.copies.remove(copy)
 
     def sync_back(self) -> list[str]:
         notes = []
         if self.api_key or self.snapshot is None:
             return notes
-        best, best_lr = None, _last_refresh(self.snapshot)
-        for c in self.copies:
-            if not c.is_file():
-                continue
-            text = c.read_text()
-            lr = _last_refresh(text)
-            if text != self.snapshot and lr and (best_lr is None or lr > best_lr):
-                best, best_lr = text, lr
+        with self.lock:
+            for c in self.copies:
+                if c.is_file():
+                    self._consider(c.read_text())
+        best = self.best
         if best is not None:
             current = self.source.read_text() if self.source.is_file() else ""
             if current == self.snapshot:
@@ -230,6 +257,32 @@ class Home:
                                env=self.env(), capture_output=True, text=True, timeout=120)
             if r.returncode != 0:
                 raise CodexError(f"installing {p.name} into the sealed home failed: {r.stderr.strip()[-500:]}")
+        cache = self.codex_home / "plugins" / "cache"
+        for name in BLOCKED_CACHES:
+            d = cache / name
+            if d.exists():
+                shutil.rmtree(d)
+            d.mkdir(parents=True)
+            os.chmod(d, 0o555)
+
+    def clone(self, root: Path) -> "Home":
+        """A private copy for one trial, so no session sees state left by another.
+
+        Take clones before any exec runs in this home: it is the pristine template.
+        """
+        h = Home(root, self.codex, self.plugins, self.providers, self.auth)
+        shutil.copytree(self.home, h.home, symlinks=True, ignore=shutil.ignore_patterns("auth.json"))
+        self.auth.give(h.codex_home)
+        return h
+
+    def discard(self) -> None:
+        for d in (self.codex_home / "plugins" / "cache" / n for n in BLOCKED_CACHES):
+            if d.exists():
+                os.chmod(d, 0o755)
+        auth = self.codex_home / "auth.json"
+        if auth.exists() and not self.auth.api_key:
+            self.auth.sync_one(auth)
+        shutil.rmtree(self.root, ignore_errors=True)
 
     def exec(self, model: ModelSpec, prompt: str, cwd: Path, sandbox: str, flags: list[str], out: Path,
              timeout: int, network: bool = False, output_schema: Path | None = None,

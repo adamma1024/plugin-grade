@@ -31,7 +31,9 @@ def fmt(metric: str, d: dict | None) -> str:
         return "–"
     sign = "+" if metric == "lift" and d["mean"] > 0 else ""
     s = f"{sign}{d['mean']:.0f}"
-    if d.get("half") is not None:
+    if d.get("lo") is not None and d.get("hi") is not None:
+        s += f" [{d['lo']:+.0f}, {d['hi']:+.0f}]"
+    elif d.get("half") is not None:
         s += f" ±{d['half']:.0f}"
     if metric == "lift":
         s += f" {d.get('verdict', '')}"
@@ -59,6 +61,11 @@ def markdown(summary: dict) -> str:
         tok = f"{r['tokens'] / 1000:.0f}k" if r.get("tokens") is not None else "–"
         sec = f"{r['seconds']:.0f}" if r.get("seconds") is not None else "–"
         lines.append(f"| {m} | " + " | ".join(cells) + f" | {tok} | {sec} | {r['errors']} |")
+    if summary.get("listing"):
+        li = summary["listing"]
+        lines += ["", f"## Listing: {li['score']}/100", "",
+                  "What Codex and the plugin directory read before any task runs. No model calls."]
+        lines += [""] + [f"- **{f['field']}**: {f['why']} Fix: {f['fix']}" for f in li["findings"]] if li["findings"] else ["", "All listing checks pass."]
     if summary["questions"]:
         models = list(summary["models"])
         lines += ["", "## Discoverability by question", "", "Times the plugin was opened, of trials.", "",
@@ -114,6 +121,11 @@ def html_report(summary: dict, advice_md: str | None = None) -> str:
         tok = f"{r['tokens'] / 1000:.0f}k" if r.get("tokens") else "–"
         out.append(f"<tr><td><b>{e(m)}</b></td>{tds}<td>{tok}</td><td>{r['errors']}</td></tr>")
     out.append("</table></div>")
+    if summary.get("listing"):
+        li = summary["listing"]
+        out.append(f"<h2>Listing: {li['score']}/100</h2>")
+        out.append("<ul>" + "".join(f"<li><b>{e(f['field'])}</b>: {e(f['why'])} Fix: {e(f['fix'])}</li>" for f in li["findings"]) + "</ul>"
+                   if li["findings"] else "<p class=mute>All listing checks pass.</p>")
     if summary["questions"]:
         models = list(summary["models"])
         out.append("<h2>Discoverability by question</h2><div class=scroll><table><tr><th>Question</th><th>Kind</th>"

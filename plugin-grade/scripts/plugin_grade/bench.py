@@ -87,6 +87,7 @@ class Geo:
     competitors: list[str]
     holdout: float = 0.0
     web_search: bool = False
+    workspace: Path | None = None  # folder discovery trials start in (read-only)
 
 
 @dataclass
@@ -215,6 +216,12 @@ def load(path: str | Path) -> Bench:
             holdout=float(holdout),
             web_search=bool(g.get("web_search", False)),
         )
+        gws = g.get("workspace")
+        if gws is not None:
+            if not isinstance(gws, str) or not (root / gws).is_dir():
+                raise BenchError(f"geo.workspace: {root / str(gws)} is not a folder. Point it at a small project like the "
+                                 "ones your users have open, so questions such as 'deploy this app' make sense.")
+            geo.workspace = (root / gws).resolve()
 
     cases: list[Case] = []
     seen = set()

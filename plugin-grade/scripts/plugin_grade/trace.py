@@ -8,6 +8,8 @@ from pathlib import Path
 
 from .codexenv import MARKET
 
+FOREIGN = re.compile(r"/plugins/cache/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/")
+
 
 @dataclass
 class Trace:
@@ -18,6 +20,7 @@ class Trace:
     usage: dict = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     breaches: list[str] = field(default_factory=list)  # MCP servers outside the plugins under test
+    foreign: list[str] = field(default_factory=list)   # plugin@marketplace read but not under test
     rejected_approvals: int = 0
     events: int = 0
 
@@ -37,6 +40,12 @@ def parse(lines, plugins: dict[str, dict]) -> Trace:
     mcp_owner = {srv: name for name, info in plugins.items() for srv in info.get("mcp", [])}
     skill_re = {name: re.compile(r"\b" + re.escape(name) + r":(" + "|".join(map(re.escape, info.get("skills", []))) + r")\b")
                 for name, info in plugins.items() if info.get("skills")}
+
+    def scan_foreign(text):
+        for mkt, name in FOREIGN.findall(text):
+            ref = f"{name}@{mkt}"
+            if mkt != MARKET and ref not in t.foreign:
+                t.foreign.append(ref)
 
     def pick(name):
         if name not in t.picks:
@@ -78,6 +87,7 @@ def parse(lines, plugins: dict[str, dict]) -> Trace:
             for name, frag in paths.items():
                 if frag in cmd:
                     pick(name)
+            scan_foreign(cmd)
             if "approval request failed" in (item.get("aggregated_output") or "") or item.get("status") == "declined":
                 t.rejected_approvals += 1
         elif kind == "mcp_tool_call":

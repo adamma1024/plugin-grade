@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import bench as bench_mod
 from . import evidence as evidence_mod
+from . import lint as lint_mod
 from . import plugin as plugin_mod
 from . import report as report_mod
 from . import score as score_mod
@@ -68,6 +69,16 @@ def cmd_inspect(a) -> int:
                       "manifest": str(p.manifest_path), "mcp_servers": p.mcp_servers,
                       "skills": [{"name": s.name, "description": s.description, "tokens": s.tokens, "path": str(s.path)} for s in p.skills]},
                      indent=2))
+    return 0
+
+
+def cmd_lint(a) -> int:
+    target = a.plugin or (str(bench_mod.load(find_bench(a.bench)).plugin) if not a.plugin else a.plugin)
+    p = plugin_mod.load(target)
+    res = lint_mod.check(p)
+    print(f"listing score {res['score']}/100 for {p.name} ({res['checks']} checks, {len(res['findings'])} to fix)")
+    for f in res["findings"]:
+        print(f"- {f['field']}: {f['why']} Fix: {f['fix']}")
     return 0
 
 
@@ -174,6 +185,8 @@ def main(argv=None) -> int:
     s = sub.add_parser("inspect", help="print a plugin's manifest, skills and MCP servers as JSON")
     s.add_argument("plugin")
     sub.add_parser("validate", help="check bench.toml")
+    s = sub.add_parser("lint", help="check the plugin's listing: manifest fields and skill descriptions (no model calls)")
+    s.add_argument("plugin", nargs="?", help="plugin folder (default: the bench's plugin)")
 
     def run_args(s):
         s.add_argument("--only", help="comma list of geo,rec,bench")
@@ -198,7 +211,7 @@ def main(argv=None) -> int:
     sub.add_parser("runs", help="list finished runs")
     a = ap.parse_args(argv)
     try:
-        return {"doctor": cmd_doctor, "inspect": cmd_inspect, "validate": cmd_validate, "estimate": cmd_estimate,
+        return {"doctor": cmd_doctor, "inspect": cmd_inspect, "validate": cmd_validate, "lint": cmd_lint, "estimate": cmd_estimate,
                 "run": cmd_run, "report": cmd_report, "evidence": cmd_evidence, "compare": cmd_compare,
                 "runs": cmd_runs}[a.cmd](a)
     except (bench_mod.BenchError, plugin_mod.PluginError, CodexError, FileNotFoundError) as e:

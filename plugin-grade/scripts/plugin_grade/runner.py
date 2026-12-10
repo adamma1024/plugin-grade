@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import checks as checks_mod
 from . import judge as judge_mod
+from . import lint as lint_mod
 from . import plugin as plugin_mod
 from . import score as score_mod
 from . import trace as trace_mod
@@ -37,6 +38,7 @@ class Job:
     text: str          # question or case prompt
     split: str = "train"
     case: Case | None = None
+    workspace: Path | None = None  # discovery trials: the project they start in
 
     @property
     def key(self) -> str:
@@ -69,10 +71,10 @@ def plan(bench: Bench, opts: Options) -> list[Job]:
                 if opts.split != "all" and sp != opts.split:
                     continue
                 for t in range(1, trials + 1):
-                    jobs.append(Job("select", m, "geo", t, f"q{i+1}", q, sp))
+                    jobs.append(Job("select", m, "geo", t, f"q{i+1}", q, sp, workspace=g.workspace))
             for i, q in enumerate(g.off_topic):
                 for t in range(1, trials + 1):
-                    jobs.append(Job("offtopic", m, "geo", t, f"o{i+1}", q))
+                    jobs.append(Job("offtopic", m, "geo", t, f"o{i+1}", q, workspace=g.workspace))
         if g and "rec" in opts.only:
             recs = g.recommend or g.questions[:3]
             for i, q in enumerate(recs):
@@ -164,7 +166,13 @@ class Runner:
         if self.stop.is_set():
             row["error"] = "skipped: run stopped"
             return row
-        home = homes[job.arm]
+        home = homes[job.arm].clone(self.work / "trial-homes" / job.key)
+        try:
+            return self._run_in(job, home, row)
+        finally:
+            home.discard()
+
+    def _run_in(self, job: Job, home: Home, row: dict) -> dict:
         ws = self.work / "ws" / job.key
         trace_path = self.out / "traces" / f"{job.key}.jsonl"
         if job.kind == "bench":
@@ -172,7 +180,7 @@ class Runner:
             res = home.exec(job.model, job.text, ws, "workspace-write", self._flags(), trace_path,
                             job.case.timeout_sec, network=job.case.network)
         else:
-            _fresh_ws(ws, None)
+            _fresh_ws(ws, job.workspace)
             prompt = REC_PROMPT.format(q=job.text) if job.kind == "recommend" else job.text
             web = bool(self.bench.geo and self.bench.geo.web_search and job.kind == "recommend")
             res = home.exec(job.model, prompt, ws, "read-only", self._flags(web), trace_path, self.bench.timeout_sec)
@@ -184,6 +192,9 @@ class Runner:
         if tr.breaches:
             row["error"] = f"isolation breach: called MCP server(s) {sorted(set(tr.breaches))} outside the plugins under test"
             self.stop.set()
+        elif tr.foreign:
+            row["error"] = (f"isolation leak: read plugin(s) {tr.foreign} that are not under test; trial left out. "
+                            "Report this: the sealed home let an outside plugin in.")
         elif res.timed_out:
             row["error"] = f"timed out after {round(res.seconds)}s"
         elif res.exit_code != 0 or tr.errors or not tr.events:
@@ -216,8 +227,12 @@ class Runner:
                 jdir = self.work / "judge" / f"{row['key']}-{jm.raw}-{attempt}"
                 jdir.mkdir(parents=True, exist_ok=True)
                 last = jdir / "verdict.json"
-                res = home.exec(jm, text, jdir, "read-only", self._flags(), self.out / "judges" / f"{row['key']}--{re.sub(r'[^A-Za-z0-9._-]', '_', jm.raw)}.jsonl",
+                jhome = home.clone(self.work / "judge-homes" / f"{row['key']}-{re.sub(r'[^A-Za-z0-9._-]', '_', jm.raw)}-{attempt}")
+                try:
+                    res = jhome.exec(jm, text, jdir, "read-only", self._flags(), self.out / "judges" / f"{row['key']}--{re.sub(r'[^A-Za-z0-9._-]', '_', jm.raw)}.jsonl",
                                 300, output_schema=schema, last_message=last)
+                finally:
+                    jhome.discard()
                 try:
                     v = judge_mod.parse_verdict(last.read_text(), case)
                     v["judge"] = jm.raw
@@ -289,6 +304,7 @@ class Runner:
                 f.write(json.dumps(r) + "\n")
         (self.out / "results.partial.jsonl").unlink(missing_ok=True)
         summary = score_mod.summarize(self.rows, meta["models"], self.target.name, self.bench.pass_lines)
+        summary["listing"] = lint_mod.check(self.target)
         summary["meta"] = {k: v for k, v in meta.items() if k != "bench"}
         summary["meta"]["finished"] = datetime.now().isoformat(timespec="seconds")
         summary["meta"]["stopped"] = self.stop.is_set()
