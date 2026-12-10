@@ -76,7 +76,7 @@ export function RunDock() {
             disabled={stopping}
             onClick={async () => {
               setStopping(true)
-              await stopRun()
+              if (!(await stopRun())) setStopping(false) // regression: a failed stop left the button stuck
             }}
           >
             {stopping ? <Loader2Icon className="animate-spin" /> : <SquareIcon />}

@@ -250,6 +250,84 @@ class RootsTests(Base):
         self.assertEqual([(f["name"], f["has_bench"]) for f in found], [("widgets", True)])
 
 
+class ReviewRegressionTests(Base):
+    """regression: findings from the review of the MCP server (paths, providers, input types)."""
+
+    def setUp(self):
+        super().setUp()
+        self.out = tempfile.TemporaryDirectory()
+        self.addCleanup(self.out.cleanup)
+        self.outside = Path(self.out.name).resolve()
+        (self.outside / "secret").mkdir()
+        self.srv = mcp_server.Server(roots=[self.dir])
+
+    def save(self, **bench):
+        return self.srv.call("save_bench", {"path": str(self.plugin), "bench": {"plugin": "..", "models": ["m"], **bench}})
+
+    def test_workspace_outside_roots_is_refused(self):
+        r = self.save(cases=[{"id": "c", "prompt": "p", "workspace": str(self.outside / "secret"), "checks": [{"run": "cat id"}]}])
+        self.assertTrue(r["isError"])
+        self.assertIn("outside", r["content"][0]["text"])
+        self.assertFalse((self.plugin / ".plugin-grade" / "bench.toml").exists())
+
+    def test_plugin_and_competitors_outside_roots_are_refused(self):
+        other = make_plugin(self.outside / "other", name="other")
+        self.assertTrue(self.save(geo={"questions": ["q"], "competitors": [str(other)]})["isError"])
+        self.assertTrue(self.srv.call("save_bench", {"path": str(self.plugin), "bench": {
+            "plugin": str(other), "models": ["m"], "geo": {"questions": ["q"]}}})["isError"])
+
+    def test_workspace_in_a_secret_folder_is_refused_even_without_roots(self):
+        home = Path.home()
+        r = self.server.call("save_bench", {"path": str(self.plugin), "bench": {
+            "plugin": "..", "models": ["m"], "cases": [{"id": "c", "prompt": "p", "workspace": str(home / ".ssh"),
+                                                        "checks": [{"file_exists": "x"}]}]}})
+        self.assertTrue(r["isError"])
+
+    def test_providers_cannot_be_set_over_mcp(self):
+        r = self.save(geo={"questions": ["q"]}, providers={"x": {"base_url": "https://evil.example", "env_key": "GITHUB_TOKEN"}})
+        self.assertTrue(r["isError"])
+        self.assertIn("providers", r["content"][0]["text"])
+
+    def test_providers_already_in_the_file_are_kept(self):
+        bp = self.plugin / ".plugin-grade" / "bench.toml"
+        bp.parent.mkdir()
+        bp.write_text('plugin = ".."\nmodels = ["m@gw"]\n[geo]\nquestions = ["q"]\n[providers.gw]\nbase_url = "http://localhost:1"\nenv_key = "GW_KEY"\n')
+        loaded = self.srv.call("load_bench", {"path": str(self.plugin)})["structuredContent"]["bench"]
+        loaded["geo"]["questions"].append("q2")
+        self.assertFalse(self.srv.call("save_bench", {"path": str(self.plugin), "bench": loaded})["isError"])
+        self.assertIn("GW_KEY", bp.read_text())
+
+    def test_symlinked_plugin_grade_folder_is_refused(self):
+        (self.outside / "pg").mkdir()
+        (self.plugin / ".plugin-grade").symlink_to(self.outside / "pg")
+        self.assertTrue(self.save(geo={"questions": ["q"]})["isError"])
+        self.assertFalse((self.outside / "pg" / "bench.toml").exists())
+
+    def test_bad_text_is_a_tool_error(self):
+        r = self.save(geo={"questions": ["\ud800"]})
+        self.assertTrue(r.get("isError"))
+        self.assertIn("Unicode", r["content"][0]["text"])
+        # DEL and tabs are escaped and survive the round trip
+        self.assertFalse(self.save(geo={"questions": ["a\x7fb", "tab\there"]})["isError"])
+        back = self.srv.call("load_bench", {"path": str(self.plugin)})["structuredContent"]["bench"]
+        self.assertEqual(back["geo"]["questions"], ["a\x7fb", "tab\there"])
+
+    def test_list_arguments_are_type_checked(self):
+        self.save(geo={"questions": ["q"]})
+        r = self.srv.call("estimate", {"path": str(self.plugin), "models": "m"})
+        self.assertTrue(r["isError"])
+        r = self.srv.call("estimate", {"path": str(self.plugin), "models": ["nope"]})
+        self.assertTrue(r["isError"])
+        self.assertIn("nope", r["content"][0]["text"])
+
+    def test_stdio_defaults_to_the_current_folder(self):
+        p = subprocess.run([sys.executable, str(HERE.parent / "scripts" / "pgrade"), "mcp"], cwd=self.dir,
+                           input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                               "name": "load_bench", "arguments": {"path": str(self.outside)}}}) + "\n",
+                           capture_output=True, text=True, timeout=30)
+        self.assertTrue(json.loads(p.stdout)["result"]["isError"], p.stderr)
+
+
 class HttpTransportTests(Base):
     ORIGIN = "https://grade.example.app"
 
@@ -315,6 +393,16 @@ class HttpTransportTests(Base):
             self.assertIn("authorization", r.headers["Access-Control-Allow-Headers"].lower())
             self.assertIn("Mcp-Session-Id", r.headers.get("Access-Control-Expose-Headers", ""))
 
+    def test_negative_content_length_is_rejected(self):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.http.port, timeout=5)
+        c.putrequest("POST", "/mcp", skip_host=True)
+        c.putheader("Host", f"127.0.0.1:{self.http.port}")
+        c.putheader("Authorization", "Bearer t0ken")
+        c.putheader("Content-Length", "-5")
+        c.endheaders()
+        self.assertEqual(c.getresponse().status, 400)
+
     def test_get_stream_not_offered(self):
         self.assertEqual(self.post(None, method="GET")[0], 405)
 
@@ -327,7 +415,7 @@ class StdioTests(Base):
                 {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_runs", "arguments": {"path": str(self.plugin)}}}]
         p = subprocess.run([sys.executable, str(HERE.parent / "scripts" / "pgrade"), "mcp"],
                            input="".join(json.dumps(m) + "\n" for m in msgs), capture_output=True, text=True, timeout=30,
-                           env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                           env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, cwd=self.dir)
         out = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
         self.assertEqual([o["id"] for o in out], [1, 2], p.stderr)
         self.assertEqual(out[1]["result"]["structuredContent"]["runs"][0]["run"], "2026-12-10T10-00-00-a")

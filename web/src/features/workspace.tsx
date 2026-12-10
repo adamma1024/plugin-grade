@@ -8,6 +8,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useGrade } from '@/lib/grade-context'
 import { useTool } from '@/lib/use-tool'
+import { forSave, snapshot, withKeys } from '@/lib/bench'
 import type { Bench, ModelInfo, PluginInfo, RunEntry } from '@/lib/types'
 import { Benchmark } from './benchmark'
 import { Discovery } from './discovery'
@@ -43,8 +44,8 @@ export function PluginWorkspace({ path, onDirtyChange }: { path: string; onDirty
     setLoadError(null)
     try {
       const r = await client.call<Loaded>('load_bench', { path })
-      setBenchState(r.bench)
-      setSaved(r.exists ? JSON.stringify(r.bench) : '')
+      setBenchState(withKeys(r.bench))
+      setSaved(r.exists ? snapshot(r.bench) : '')
       setExists(r.exists)
       setModels(r.models_available)
       setBenchError(r.error)
@@ -58,7 +59,7 @@ export function PluginWorkspace({ path, onDirtyChange }: { path: string; onDirty
     setTab('overview')
   }, [load])
 
-  const dirty = !!bench && JSON.stringify(bench) !== saved
+  const dirty = !!bench && snapshot(bench) !== saved
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange])
   useEffect(() => {
     if (!dirty) return
@@ -73,8 +74,8 @@ export function PluginWorkspace({ path, onDirtyChange }: { path: string; onDirty
     if (!bench) return false
     setSaving(true)
     try {
-      await client.call('save_bench', { path, bench })
-      setSaved(JSON.stringify(bench))
+      await client.call('save_bench', { path, bench: forSave(bench) })
+      setSaved(snapshot(bench))
       setExists(true)
       setBenchError(null)
       return true
@@ -149,7 +150,7 @@ export function PluginWorkspace({ path, onDirtyChange }: { path: string; onDirty
         <Skeleton className="h-96" />
       ) : (
         <Tabs value={tab} onValueChange={setTab}>
-          <TabsList>
+          <TabsList className="max-w-full justify-start overflow-x-auto">
             <TabsTrigger value="overview">Overview</TabsTrigger>
             <TabsTrigger value="discovery">Discovery</TabsTrigger>
             <TabsTrigger value="recommend">Recommendations</TabsTrigger>

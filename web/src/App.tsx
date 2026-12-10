@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { MenuIcon } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { Toaster } from '@/components/ui/sonner'
 import { ConnectScreen } from '@/components/connect-screen'
 import { RunDialog } from '@/components/run-dialog'
@@ -82,6 +85,7 @@ function Shell() {
   const onDirtyChange = useCallback((d: boolean) => {
     dirty.current = d
   }, [])
+  const [menuOpen, setMenuOpen] = useState(false)
   const select = (p: string) => {
     if (p === selected) return
     if (dirty.current && !window.confirm('Leave this plugin? Unsaved bench changes will be lost.')) return
@@ -90,9 +94,22 @@ function Shell() {
   }
   return (
     <div className="flex min-h-svh">
-      <Sidebar selected={selected} onSelect={select} />
+      <Sidebar selected={selected} onSelect={select} className="max-md:hidden" />
+      {/* Below 768 px the plugin list moves into a slide-out panel, so the workspace keeps the full width. */}
+      <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
+        <SheetContent side="left" className="w-72 gap-0 p-0 md:hidden" showCloseButton={false}>
+          <SheetTitle className="sr-only">Plugins</SheetTitle>
+          <Sidebar selected={selected} onSelect={(p) => { select(p); setMenuOpen(false) }} className="w-full border-r-0" />
+        </SheetContent>
+      </Sheet>
       <main className="h-svh min-w-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-6xl p-8 pb-40">
+        <div className="sticky top-0 z-10 flex items-center gap-2 border-b bg-background/95 px-4 py-2 backdrop-blur md:hidden">
+          <Button variant="ghost" size="icon" aria-label="Show plugins" onClick={() => setMenuOpen(true)}>
+            <MenuIcon />
+          </Button>
+          <span className="text-sm font-semibold">Plugin Grade</span>
+        </div>
+        <div className="mx-auto max-w-6xl p-4 pb-40 md:p-8 md:pb-40">
           {selected ? (
             <PluginWorkspace key={selected} path={selected} onDirtyChange={onDirtyChange} />
           ) : (

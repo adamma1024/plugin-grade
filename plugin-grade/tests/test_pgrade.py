@@ -188,6 +188,11 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(trace.parse([ev % "hello-mcp"], self.info).picks, ["hello"])
         self.assertEqual(trace.parse([ev % "codex_apps"], self.info).breaches, ["codex_apps"])
 
+    def test_codex_builtin_with_odd_arguments_fails_closed(self):
+        ev = '{"type":"item.completed","item":{"type":"mcp_tool_call","server":"codex","tool":"read_mcp_resource","arguments":%s}}'
+        self.assertEqual(trace.parse([ev % '"codex_apps"'], self.info).breaches, ["codex"])
+        self.assertEqual(trace.parse([ev % '{"server": 5}'], self.info).breaches, ["5"])
+
     def test_other_tools_on_a_server_named_codex_are_still_a_breach(self):
         lines = ['{"type":"item.completed","item":{"type":"mcp_tool_call","server":"codex","tool":"deploy_site","arguments":{}}}']
         self.assertEqual(trace.parse(lines, self.info).breaches, ["codex"])

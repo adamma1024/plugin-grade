@@ -13,6 +13,8 @@ export type CheckKind = 'file_exists' | 'grep' | 'not_grep' | 'run' | 'output_co
 export type RubricLine = { id: string; ask: string; weight?: number; '1'?: string; '2'?: string; '3'?: string; '4'?: string; '5'?: string }
 
 export type Case = {
+  /** client-only, never saved */
+  _key?: string
   id: string
   prompt: string
   workspace?: string

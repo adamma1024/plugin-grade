@@ -12,8 +12,17 @@ import re
 BARE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
+def _str(v: str) -> str:
+    try:
+        v.encode("utf-8")
+    except UnicodeEncodeError as e:  # regression: a lone surrogate crashed the write instead of a clear error
+        raise ValueError(f"text {v[:40]!r} is not valid Unicode") from e
+    # json.dumps escapes all control characters TOML forbids except DEL (U+007F).
+    return json.dumps(v, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
 def _key(k: str) -> str:
-    return k if BARE.match(k) else json.dumps(k, ensure_ascii=False)
+    return k if BARE.match(k) else _str(k)
 
 
 def _scalar(v) -> str:
@@ -27,7 +36,7 @@ def _scalar(v) -> str:
         s = repr(v)
         return s if any(c in s for c in ".eE") else s + ".0"
     if isinstance(v, str):
-        return json.dumps(v, ensure_ascii=False)
+        return _str(v)
     if isinstance(v, list):
         return "[" + ", ".join(_scalar(x) for x in v) + "]"
     if isinstance(v, dict):

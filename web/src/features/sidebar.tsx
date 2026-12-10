@@ -9,12 +9,12 @@ import { useTool } from '@/lib/use-tool'
 import type { PluginEntry } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
-export function Sidebar({ selected, onSelect }: { selected: string | null; onSelect: (path: string) => void }) {
+export function Sidebar({ selected, onSelect, className }: { selected: string | null; onSelect: (path: string) => void; className?: string }) {
   const { client, disconnect, finished } = useGrade()
   const [manual, setManual] = useState('')
   const { data, error, loading, reload } = useTool<{ plugins: PluginEntry[] }>('list_plugins', {}, `plugins|${finished}`)
   return (
-    <aside className="flex h-svh w-72 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground">
+    <aside className={cn('flex h-svh w-72 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground', className)}>
       <div className="flex items-center justify-between p-4">
         <div className="flex items-center gap-2 font-semibold">
           <PackageIcon className="size-5" /> Plugin Grade

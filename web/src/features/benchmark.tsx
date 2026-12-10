@@ -13,6 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Textarea } from '@/components/ui/textarea'
 import { MeanCell, RateBar } from '@/components/metrics'
 import { TrialSheet, type TrialFilter } from '@/components/trial-sheet'
+import { newKey } from '@/lib/bench'
 import type { Bench, Case, CheckKind, CheckSpec, Report, RubricLine } from '@/lib/types'
 import { Empty, RunButton, RunNote, Section, type RunArea, type SetBench } from './shared'
 
@@ -55,7 +56,7 @@ export function Benchmark({ path, bench, setBench, report, reportRun, reportLoad
             <Button
               size="sm"
               variant="outline"
-              onClick={() => setCases((c) => [...c, { id: nextId(c), prompt: '', checks: [], rubric: [] }])}
+              onClick={() => setCases((c) => [...c, { _key: newKey(), id: nextId(c), prompt: '', checks: [], rubric: [] }])}
             >
               <PlusIcon /> Add case
             </Button>
@@ -76,7 +77,7 @@ export function Benchmark({ path, bench, setBench, report, reportRun, reportLoad
           <div className="space-y-3">
             {cases.map((c, i) => (
               <CaseEditor
-                key={i}
+                key={c._key ?? i}
                 c={c}
                 duplicate={ids.indexOf(c.id) !== i}
                 result={s?.cases[c.id]}

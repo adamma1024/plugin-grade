@@ -8,6 +8,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import type { Bench, ModelInfo } from '@/lib/types'
 import { PASS_DEFAULTS, Section, type SetBench } from './shared'
 
+// The efforts bench.toml accepts (bench.py EFFORTS); Codex's model list can name more.
+const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh']
+
 const PASS_LABELS: Record<keyof typeof PASS_DEFAULTS, string> = {
   selection: 'Discovery: opens it at least (%)',
   false_trigger: 'False triggers at most (%)',
@@ -109,6 +112,7 @@ function ModelPicker({ value, available, onChange }: { value: string[]; availabl
       {available.length === 0 && <p className="text-sm text-muted-foreground">Codex's model list isn't available; type model names below.</p>}
       {available.map((m) => {
         const on = chosen.find((c) => c.slug === m.slug)
+        const efforts = m.efforts.filter((e) => EFFORTS.includes(e))
         return (
           <div key={m.slug} className="flex items-center gap-3">
             <Checkbox
@@ -119,14 +123,14 @@ function ModelPicker({ value, available, onChange }: { value: string[]; availabl
             <Label htmlFor={`${uid}-${m.slug}`} className="w-56 font-normal">
               {m.name} <span className="font-mono text-xs text-muted-foreground">{m.slug}</span>
             </Label>
-            {on && m.efforts.length > 0 && (
+            {on && efforts.length > 0 && (
               <Select value={on.effort || 'default'} onValueChange={(e) => setEffort(m.slug, e)}>
                 <SelectTrigger size="sm" className="w-32" aria-label={`Effort for ${m.name}`}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="default">default effort</SelectItem>
-                  {m.efforts.map((e) => (
+                  {efforts.map((e) => (
                     <SelectItem key={e} value={e}>{e}</SelectItem>
                   ))}
                 </SelectContent>

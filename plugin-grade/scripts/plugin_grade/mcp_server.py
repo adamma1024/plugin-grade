@@ -33,6 +33,7 @@ from . import plugin as plugin_mod
 from . import report as report_mod
 from . import score as score_mod
 from . import tomlw
+from .checks import SECRET_DIRS
 from .codexenv import AuthBridge, CodexError, feature_names, find_codex, isolation_flags, user_codex_home
 from .runner import Options, Runner, estimate, plan
 
@@ -193,11 +194,12 @@ class ActiveRun:
 
 class RunManager:
     def __init__(self):
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.runs: dict[str, ActiveRun] = {}
 
     def active(self) -> ActiveRun | None:
-        return next((r for r in self.runs.values() if r.state == "running"), None)
+        with self.lock:
+            return next((r for r in list(self.runs.values()) if r.state == "running"), None)
 
     def start(self, bench, codex: str, opts: Options, jobs: list) -> ActiveRun:
         with self.lock:
@@ -214,6 +216,10 @@ class RunManager:
             return ar
 
     def get(self, run_id: str | None) -> ActiveRun:
+        with self.lock:
+            return self._get(run_id)
+
+    def _get(self, run_id: str | None) -> ActiveRun:
         if not run_id:
             cur = self.active() or (list(self.runs.values())[-1] if self.runs else None)
             if not cur:
@@ -258,10 +264,43 @@ class Server:
         return self._inside(p)
 
     def _bench_path(self, path) -> Path:
-        return self._plugin_dir(path) / ".plugin-grade" / "bench.toml"
+        pg = self._plugin_dir(path) / ".plugin-grade"
+        # regression: a symlinked .plugin-grade (or bench.toml / runs) let writes land outside the roots.
+        for link in (pg, pg / "bench.toml", pg / "runs"):
+            if link.is_symlink():
+                raise ToolError(f"{link} is a symlink; plugin-grade only reads and writes real folders here")
+        return pg / "bench.toml"
 
     def _runs_dir(self, path) -> Path:
         return self._bench_path(path).parent / "runs"
+
+    def _check_bench_paths(self, b: bench_mod.Bench) -> None:
+        """Every folder a run copies or installs must be inside the roots and must not hold credentials.
+
+        regression: a saved bench could point a case workspace at ~/.ssh; the run copied it into the trial
+        workspace, where the sandboxed check could read the copy and its output came back in get_trial.
+        """
+        paths = [("plugin", b.plugin)]
+        if b.geo:
+            if b.geo.workspace:
+                paths.append(("geo.workspace", b.geo.workspace))
+            for r in b.geo.competitors:
+                try:
+                    paths.append(("geo.competitors", Path(plugin_mod.resolve_ref(r, b.root))))
+                except plugin_mod.PluginError as e:
+                    raise ToolError(f"geo.competitors: {e}") from e
+        paths += [(f"cases.{c.id}.workspace", c.workspace) for c in b.cases if c.workspace]
+        home = Path.home().resolve()
+        secrets_ = [(home / d).resolve() for d in SECRET_DIRS]
+        for where, raw in paths:
+            q = Path(raw).resolve()
+            if q == home or any(q == d or d in q.parents or q in d.parents for d in secrets_):
+                raise ToolError(f"{where}: {q} is or holds a credentials folder (like ~/.ssh or ~/.codex); "
+                                "point it at a project folder")
+            try:
+                self._inside(q)
+            except ToolError as e:
+                raise ToolError(f"{where}: {e}") from e
 
     def _run_dir(self, path, ref) -> Path:
         runs = self._runs_dir(path)
@@ -285,13 +324,29 @@ class Server:
         if not bp.is_file():
             raise ToolError(f"no bench yet at {bp}. Fill one in and save it with save_bench.")
         try:
-            return bench_mod.load(bp)
+            b = bench_mod.load(bp)
         except bench_mod.BenchError as e:
             raise ToolError(f"bench.toml: {e}") from e
+        self._check_bench_paths(b)  # also for benches edited by hand: runs started here stay inside the roots
+        return b
 
     @staticmethod
-    def _opts(a: dict) -> Options:
-        only = set(a.get("only") or AREAS)
+    def _names(a: dict, key: str, known: set[str]) -> list[str] | None:
+        v = a.get(key)
+        if v is None or v == []:
+            return None
+        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+            raise ToolError(f"{key}: a list of names")
+        unknown = [x for x in v if x not in known]
+        if unknown:
+            raise ToolError(f"{key}: {unknown} not in the bench; use {sorted(known)}")
+        return v
+
+    def _opts(self, a: dict, b: bench_mod.Bench) -> Options:
+        only = a.get("only") or sorted(AREAS)
+        if not isinstance(only, list) or not all(isinstance(x, str) for x in only):
+            raise ToolError("only: a list of areas: geo, rec, bench")
+        only = set(only)
         bad = only - AREAS
         if bad:
             raise ToolError(f"only: unknown area(s) {sorted(bad)}; use geo, rec, bench")
@@ -305,8 +360,9 @@ class Server:
         tag = a.get("tag") or ""
         if tag and not re.fullmatch(r"[A-Za-z0-9._-]{1,40}", tag):
             raise ToolError("tag: letters, digits, '.', '_' or '-' (up to 40)")
-        return Options(only=only, models=a.get("models") or None, trials=trials, cases=a.get("cases") or None,
-                       split=split, parallel=parallel, tag=tag)
+        models = self._names(a, "models", {m.raw for m in b.models} | {m.model for m in b.models})
+        cases = self._names(a, "cases", {c.id for c in b.cases})
+        return Options(only=only, models=models, trials=trials, cases=cases, split=split, parallel=parallel, tag=tag)
 
     # -- tools ---------------------------------------------------------------
     def t_doctor(self, a):
@@ -405,6 +461,19 @@ class Server:
         bp = self._bench_path(a.get("path"))
         if not bp.parent.parent.is_dir():
             raise ToolError(f"{bp.parent.parent} is not a folder")
+        # regression: [providers] env_key passes that variable into the session and base_url receives it, so a
+        # request could send any token to any URL. Providers are edited by hand; here they are kept as they are.
+        on_disk = {}
+        if bp.is_file():
+            try:
+                on_disk = tomllib.loads(bp.read_text()).get("providers") or {}
+            except tomllib.TOMLDecodeError:
+                on_disk = {}
+        if "providers" in data and data["providers"] != on_disk:
+            raise ToolError("providers: not editable here, because a provider sends an environment variable to a URL. "
+                            "Edit [providers] in bench.toml by hand.")
+        if on_disk:
+            data["providers"] = on_disk
         try:
             text = tomlw.dumps(data)
         except ValueError as e:
@@ -416,7 +485,8 @@ class Server:
             try:
                 b = bench_mod.load(tmp)
             except bench_mod.BenchError as e:
-                raise ToolError(f"not saved: {e}") from e
+                raise ToolError(f"not saved: {str(e).replace(tmp.name, 'bench.toml')}") from e
+            self._check_bench_paths(b)
             os.replace(tmp, bp)
         finally:
             tmp.unlink(missing_ok=True)
@@ -427,14 +497,14 @@ class Server:
 
     def t_estimate(self, a):
         b = self._load(a.get("path"))
-        o = self._opts(a)
+        o = self._opts(a, b)
         jobs = plan(b, o)
         est = estimate(b, jobs, o.parallel or b.parallel)
         return f"{est['total_runs']} sessions, about {est['minutes']} min", est
 
     def t_start_run(self, a):
         b = self._load(a.get("path"))
-        o = self._opts(a)
+        o = self._opts(a, b)
         jobs = plan(b, o)
         if not jobs:
             raise ToolError("nothing to run with these choices (check the areas, models and cases)")
@@ -706,6 +776,9 @@ class HttpServer:
                     return
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
+                    if n < 0:
+                        self._send(400, b'{"error":"bad Content-Length"}', origin=origin)
+                        return
                     if n > 8_000_000:
                         self._send(413, b'{"error":"too large"}', origin=origin)
                         return

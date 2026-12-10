@@ -186,7 +186,8 @@ def cmd_runs(a) -> int:
 
 def cmd_mcp(a) -> int:
     from . import mcp_server
-    return mcp_server.serve_stdio(mcp_server.Server(roots=[Path(r) for r in a.root] or None))
+    # regression: no roots meant any folder; a prompt-injected client could save run checks anywhere.
+    return mcp_server.serve_stdio(mcp_server.Server(roots=[Path(r) for r in a.root] or [Path.cwd()]))
 
 
 WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
@@ -261,7 +262,7 @@ def main(argv=None) -> int:
     s.add_argument("after", nargs="?", default="latest")
     sub.add_parser("runs", help="list finished runs")
     s = sub.add_parser("mcp", help="run as an MCP server on stdio (for Codex and other MCP clients)")
-    s.add_argument("--root", action="append", default=[], help="only allow plugin folders under this folder (repeatable)")
+    s.add_argument("--root", action="append", default=[], help="folder with your plugins (repeatable; default: current folder)")
     s = sub.add_parser("serve", help="run the MCP server over HTTP on 127.0.0.1 for the web app")
     s.add_argument("--port", type=int, default=8765)
     s.add_argument("--root", action="append", help="folder with your plugins (repeatable; default: current folder)")

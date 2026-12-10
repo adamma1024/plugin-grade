@@ -10,7 +10,9 @@ export function initialConnection(): Connection | null {
   const hash = new URLSearchParams(window.location.hash.slice(1))
   const token = hash.get('token')
   if (token) {
-    const url = hash.get('mcp') || sameOriginUrl()
+    const asked = hash.get('mcp')
+    // regression: a crafted link could point the app at another server, which then received every saved bench.
+    const url = asked && isLoopback(asked) ? asked : sameOriginUrl()
     const conn = { url, token }
     localStorage.setItem(KEY, JSON.stringify(conn))
     history.replaceState(null, '', window.location.pathname + window.location.search) // keep the token out of history
@@ -23,6 +25,15 @@ export function initialConnection(): Connection | null {
     /* a corrupt entry is the same as none */
   }
   return null
+}
+
+function isLoopback(raw: string) {
+  try {
+    const u = new URL(raw)
+    return (u.protocol === 'http:' || u.protocol === 'https:') && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname)
+  } catch {
+    return false
+  }
 }
 
 export function sameOriginUrl() {

@@ -1,6 +1,6 @@
 ---
 name: grade-report
-description: Show, explain or compare plugin-grade results - list runs, print a report card, compare two runs (before and after a change), and explain what each metric means. Use when the user asks for the report, the scores, how two versions compare, or what a number in the report means.
+description: Show, explain or compare plugin-grade results - list runs, print a report card, compare two runs (before and after a change), explain what each metric means, or open the plugin-grade web app (dashboard) to edit the bench and run areas from a page. Use when the user asks for the report, the scores, how two versions compare, what a number means, or for the dashboard, web app or a page to work in.
 ---
 
 # Reports and comparisons
@@ -24,3 +24,14 @@ Metric meanings, for explaining:
 - Errors: timeouts, Codex errors and isolation leaks (a trial read a plugin not under test), left out of all scores.
 
 When comparing runs, check the plugin hash in each run's header first: the same hash means only the models or bench changed.
+
+## Web app
+
+When the user wants a page instead of the chat ("open the dashboard", "I'd rather edit it in a page"):
+run `PGRADE serve --root <folder that holds the plugin> --open` in the background. It serves the page
+and the grading tools on 127.0.0.1:8765 and prints a link with a one-time token; give the user that
+link. The page edits `.plugin-grade/bench.toml` (questions, off-topic probes, rivals, cases, checks,
+rubric lines), runs one area or case after showing the estimate, and shows each Codex session. The
+server starts nested Codex sessions, so it needs the same escalated permissions as `PGRADE run`.
+Saving from the page drops comments in bench.toml.
+

@@ -119,10 +119,12 @@ def parse(lines, plugins: dict[str, dict]) -> Trace:
             t.mcp_calls.append({"server": srv, "tool": tool, "error": item.get("error")})
             if srv == "codex" and tool in CODEX_RESOURCE_TOOLS:
                 # Codex's own resource tools; they only reach a server when they name one.
-                args = item.get("arguments") if isinstance(item.get("arguments"), dict) else {}
-                srv = args.get("server") or ""
-                if not srv:
-                    continue
+                args = item.get("arguments")
+                if isinstance(args, dict):  # anything else stays a breach on "codex" (fail closed)
+                    target = args.get("server")
+                    if target in (None, ""):
+                        continue
+                    srv = str(target)
             if srv in mcp_owner:
                 pick(mcp_owner[srv])
             else:

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
-import type { GradeClient } from './mcp'
+import { ToolError, type GradeClient } from './mcp'
 import type { Area, Estimate, RunStatus } from './types'
 
 export type RunRequest = {
@@ -26,7 +26,7 @@ type Ctx = {
   requestRun: (req: RunRequest) => Promise<void>
   confirmRun: () => Promise<void>
   cancelRun: () => void
-  stopRun: () => Promise<void>
+  stopRun: () => Promise<boolean>
   dismissRun: () => void
 }
 
@@ -63,30 +63,47 @@ export function GradeProvider({ client, onDisconnect, children }: { client: Grad
       .catch(() => undefined) // "no run was started from this server" is the normal case
   }, [client])
 
+  // regression: an interval overlapped slow requests (duplicate log lines, double "finished") and never
+  // stopped after the server restarted. One request at a time; give up on a lost run; back off on errors.
+  const polling = run?.state === 'running'
   useEffect(() => {
-    if (!run || run.state !== 'running') return
+    if (!polling) return
     let alive = true
-    const t = setInterval(async () => {
+    let timer: ReturnType<typeof setTimeout>
+    let failures = 0
+    const finish = (st: RunStatus) => {
+      setFinished((n) => n + 1)
+      if (st.state === 'done') toast.success('Grading finished', { description: `${st.done} sessions` })
+      else if (st.state === 'stopped') toast.warning('Grading stopped', { description: `${st.stop_reason ? st.stop_reason + '. ' : ''}What finished was scored.` })
+      else toast.error('Grading failed', { description: st.error ?? undefined })
+    }
+    const tick = async () => {
       try {
         const st = await client.call<RunStatus>('run_status', { run_id: runId.current, since: cursor.current })
         if (!alive) return
+        failures = 0
         cursor.current = st.cursor
         setRun((prev) => (prev ? { ...st, log: [...prev.log, ...st.log].slice(-1500) } : st))
-        if (st.state !== 'running') {
-          setFinished((n) => n + 1)
-          if (st.state === 'done') toast.success('Grading finished', { description: `${st.done} sessions` })
-          else if (st.state === 'stopped') toast.warning('Grading stopped', { description: `${st.stop_reason ? st.stop_reason + '. ' : ''}What finished was scored.` })
-          else toast.error('Grading failed', { description: st.error ?? undefined })
-        }
+        if (st.state !== 'running') return finish(st)
       } catch (e) {
-        if (alive) toast.error('Lost contact with the server', { description: e instanceof Error ? e.message : String(e) })
+        if (!alive) return
+        const msg = e instanceof Error ? e.message : String(e)
+        failures += 1
+        if (e instanceof ToolError || failures >= 5) {
+          const lost = e instanceof ToolError ? `The server no longer knows this run (was it restarted?). ${msg}` : msg
+          setRun((prev) => (prev ? { ...prev, state: 'error', error: lost } : prev))
+          toast.error('Lost track of the run', { description: lost })
+          return
+        }
       }
-    }, POLL_MS)
+      timer = setTimeout(tick, POLL_MS * 2 ** failures)
+    }
+    timer = setTimeout(tick, POLL_MS)
     return () => {
       alive = false
-      clearInterval(t)
+      clearTimeout(timer)
     }
-  }, [client, run?.state, run?.run_id]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [client, polling])
 
   const requestRun = useCallback(
     async (req: RunRequest) => {
@@ -118,12 +135,14 @@ export function GradeProvider({ client, onDisconnect, children }: { client: Grad
   }, [client, pending])
 
   const stopRun = useCallback(async () => {
-    if (!runId.current) return
+    if (!runId.current) return false
     try {
       await client.call('stop_run', { run_id: runId.current })
       toast.info('Stopping…', { description: 'Running sessions end; finished ones are still scored.' })
+      return true
     } catch (e) {
       toast.error('Could not stop the run', { description: e instanceof Error ? e.message : String(e) })
+      return false
     }
   }, [client])
 
