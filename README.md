@@ -61,18 +61,37 @@ plugin-grade/scripts/pgrade serve --root ~/my-plugins --open
 ```
 
 `serve` starts the grading MCP server on `127.0.0.1:8765` and serves the built page from the same
-port. It prints a link with a fresh token in the URL fragment (`#token=...`), which the page reads
-and then removes from the address bar. The server:
+port. Press **Connect with Codex** on the page: the server shows a consent page naming the site that
+asks and the account your Codex is signed in to; press **Allow** and the page gets its tokens and keeps
+them in the browser. There is nothing to copy. If Codex is signed out, the consent page offers
+`codex login` (Codex's own ChatGPT sign-in).
 
-- listens on 127.0.0.1 only and requires `Authorization: Bearer <token>` on every MCP request;
+Sign-in follows the MCP authorization spec (OAuth 2.1), so any MCP client that supports it can use the
+same server:
+
+- metadata at `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`,
+  dynamic client registration at `/register`, consent at `/authorize`, PKCE (S256) code exchange and
+  refresh at `/token`, revocation at `/revoke`;
+- only redirect addresses on this computer or a `--origin` site can be registered, and only the consent
+  page itself can press Allow;
+- access tokens last an hour and refresh tokens 30 days (rotated on each use; a reused one ends the
+  sign-in). Tokens stop working when Codex signs out or switches account. Only their SHA-256 is kept,
+  in `~/.plugin-grade/oauth.json` (mode 0600; `PGRADE_STATE_DIR` moves it), so a sign-in survives
+  restarts. **Disconnect** on the page revokes it.
+- `--token <value>` additionally accepts a fixed bearer token, for headless clients.
+
+The server also:
+
+- listens on 127.0.0.1 only;
 - refuses other `Host` headers (DNS rebinding) and other `Origin`s, except localhost and the ones
   passed with `--origin`;
-- only opens plugin folders under `--root` (repeatable; default: the current folder);
+- only opens plugin folders under `--root` (repeatable; default: the current folder), and refuses
+  benches that point outside them or at credential folders;
 - runs one grading run at a time; the page shows the estimate and starts nothing until you confirm.
 
 A hosted copy runs at https://plugin-grade.vercel.app (Vercel project `plugin-grade`, built from
 `web/` with `web/vercel.json`). It is only the page: everything runs on your computer. Start the server
-with `--origin https://plugin-grade.vercel.app` and open the "hosted app" link it prints. To deploy
+with `--origin https://plugin-grade.vercel.app`, open the page and press Connect with Codex. To deploy
 again: `cd web && vercel build --prod && vercel deploy --prebuilt --prod`. Chrome and Firefox let an HTTPS page call
 `http://127.0.0.1`; Chrome may ask to allow local network access. Safari blocks it, so use the page
 served by `pgrade serve` there.

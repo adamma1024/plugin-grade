@@ -42,7 +42,8 @@ export function ConnectScreen({ initial, error, busy, onConnect }: {
               <p className="font-medium">2. Connect, then press Allow</p>
               <p className="text-muted-foreground">
                 The grader shows which Codex account it uses and asks you to allow this page. No token to copy: the
-                sign-in is saved in this browser.
+                sign-in is saved in this browser. The first time in a browser, open the pairing link the grader
+                printed (it opens it for you with --open).
               </p>
               {hosted && (
                 <p className="text-muted-foreground">

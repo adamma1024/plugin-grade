@@ -25,6 +25,7 @@ import uuid
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from http.cookies import CookieError, SimpleCookie
 from urllib.parse import parse_qsl, urlsplit
 
 from . import bench as bench_mod
@@ -34,6 +35,7 @@ from . import plugin as plugin_mod
 from . import report as report_mod
 from . import score as score_mod
 from . import tomlw
+from . import checks as checks_mod
 from .checks import SECRET_DIRS
 from .codexenv import AuthBridge, CodexError, feature_names, find_codex, isolation_flags, user_codex_home
 from .runner import Options, Runner, estimate, plan
@@ -692,7 +694,8 @@ class HttpServer:
                  static_dir: Path | None = None, oauth: oauth_mod.OAuth | None = None):
         self.server = server
         self.token = token  # optional fixed token (headless clients); browsers sign in with OAuth
-        self.origins = {o.rstrip("/") for o in (origins or [])}
+        self.origin_list = [o.rstrip("/") for o in (origins or [])]
+        self.origins = set(self.origin_list)
         self.oauth = oauth or oauth_mod.OAuth(self.origin_allowed, roots=server.roots)
         self.static_dir = Path(static_dir).resolve() if static_dir else None
         self.sessions: set[str] = set()
@@ -790,6 +793,30 @@ class HttpServer:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _paired(self) -> bool:
+                """Is this the browser that opened the pairing link? (a local program cannot forge the cookie)"""
+                try:
+                    c = SimpleCookie(self.headers.get("Cookie") or "")
+                except CookieError:
+                    return False
+                m = c.get(outer.cookie_name)
+                return outer.oauth.device_ok(m.value if m else None)
+
+            def _pair(self, q: dict) -> None:
+                code = q.get("code") or ""
+                if not hmac.compare_digest(code.encode(), outer.pair_code.encode()):
+                    self._html(403, outer.oauth._page("Pairing link expired", "<p>This link is from an earlier start of "
+                               "<code>pgrade serve</code>. Use the link it printed this time.</p>"),
+                               {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
+                    return
+                nxt = q.get("next") or ""
+                if not (nxt and oauth_mod.OAuth._redirect_ok(outer.oauth, nxt.split("#", 1)[0])
+                        and urlsplit(nxt).scheme in ("http", "https")):
+                    nxt = outer.default_page(self._base())
+                raw = outer.oauth.new_device()
+                cookie = (f"{outer.cookie_name}={raw}; HttpOnly; SameSite=Strict; Path=/; Max-Age={365 * 24 * 3600}")
+                self._send(302, extra={"Location": nxt, "Set-Cookie": cookie})
+
             def _oauth_post(self, path) -> None:
                 ok, origin = self._gate(need_auth=False)
                 if not ok:
@@ -802,8 +829,9 @@ class HttpServer:
                 try:
                     if path == "/authorize" or path == "/oauth/codex-login":
                         # Only the consent page itself may press Allow or start a sign-in (no other site, no form post).
-                        if origin != self._base():
-                            self._send(403, b'{"error":"access_denied","error_description":"only the consent page can do this"}')
+                        # regression (review): Origin alone can be forged by any local program; the pairing cookie cannot.
+                        if origin != self._base() or not self._paired():
+                            self._send(403, b'{"error":"access_denied","error_description":"only the consent page in a paired browser can do this"}')
                             return
                         if path == "/oauth/codex-login":
                             self._send(200, json.dumps({"message": outer.oauth.account.start_login() + "."}).encode())
@@ -906,18 +934,22 @@ class HttpServer:
                 if path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"):
                     self._send(200, json.dumps(outer.oauth.resource_metadata(self._base())).encode(), origin=origin)
                     return
-                if path in ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
+                if path == "/.well-known/oauth-authorization-server":
                     self._send(200, json.dumps(outer.oauth.server_metadata(self._base())).encode(), origin=origin)
                     return
                 if path == "/authorize":
-                    code, page, headers = outer.oauth.authorize(dict(parse_qsl(urlsplit(self.path).query)), self._base())
+                    code, page, headers = outer.oauth.authorize(dict(parse_qsl(urlsplit(self.path).query)), self._base(),
+                                                                paired=self._paired())
                     if code == 302:
                         self._send(302, extra=headers)
                     else:
                         self._html(code, page, headers)
                     return
+                if path == "/pair":
+                    self._pair(dict(parse_qsl(urlsplit(self.path).query)))
+                    return
                 if path == "/oauth/codex-status":
-                    if origin not in (None, self._base()):
+                    if origin not in (None, self._base()) or not self._paired():
                         self._send(403, b'{"error":"origin not allowed"}')
                         return
                     a = outer.oauth.account.current()
@@ -951,6 +983,20 @@ class HttpServer:
         self.httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
+        # The pairing link (printed and opened by `pgrade serve`) gives the user's browser a cookie that Allow needs.
+        self.pair_code = secrets.token_urlsafe(24)
+        self.cookie_name = f"pgrade_pair_{self.port}"  # cookies on 127.0.0.1 are shared across ports
+        checks_mod.BLOCKED_PORTS.add(self.port)
+
+    def default_page(self, base: str | None = None) -> str:
+        """Where pairing lands: the first --origin site, else this server's own page."""
+        first = next(iter(self.origin_list), None)
+        return f"{first}/" if first else f"{base or f'http://127.0.0.1:{self.port}'}/"
+
+    def pair_url(self, next_page: str | None = None) -> str:
+        from urllib.parse import urlencode
+        q = {"code": self.pair_code, **({"next": next_page} if next_page else {})}
+        return f"http://127.0.0.1:{self.port}/pair?{urlencode(q)}"
 
     def origin_allowed(self, origin: str) -> bool:
         """Origins that may call this server from a browser: loopback pages and the ones given with --origin."""
@@ -966,3 +1012,4 @@ class HttpServer:
     def shutdown(self):
         self.httpd.shutdown()
         self.httpd.server_close()
+        checks_mod.BLOCKED_PORTS.discard(self.port)

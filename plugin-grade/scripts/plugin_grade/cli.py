@@ -208,18 +208,22 @@ def cmd_serve(a) -> int:
     mcp_url = f"http://127.0.0.1:{http.port}/mcp"
     from urllib.parse import quote
     frag = f"#mcp={quote(mcp_url, safe='')}" + (f"&token={quote(token, safe='')}" if token else "")
+    page = f"{a.origin[0].rstrip('/')}/" if a.origin else (f"http://127.0.0.1:{http.port}/" if static else None)
     print(f"plugin-grade MCP server on {mcp_url}")
     print(f"folders it may use: {', '.join(map(str, roots))}")
-    print("sign-in: OAuth with your Codex login (the page asks you to Allow once)"
+    print("sign-in: press Connect with Codex on the page, then Allow (OAuth, tied to your Codex login)"
           + (f"; fixed token also accepted: {token}" if token else ""))
+    if page:
+        # The pairing link marks this browser as yours, so only it can press Allow (no other program can).
+        pair = http.pair_url(page + frag)
+        print(f"open (pairs this browser once, then opens the page): {pair}")
     if static:
-        print(f"web app: http://127.0.0.1:{http.port}/{frag}")
+        print(f"web app: http://127.0.0.1:{http.port}/")
     for o in a.origin or []:
-        print(f"hosted app: {o.rstrip('/')}/{frag}")
+        print(f"hosted app: {o.rstrip('/')}/")
     print("Ctrl-C stops the server (and any run it started).", flush=True)
-    first = f"{a.origin[0].rstrip('/')}/{frag}" if a.origin else (f"http://127.0.0.1:{http.port}/{frag}" if static else None)
-    if a.open and first:
-        threading.Timer(0.5, lambda: webbrowser.open(first)).start()
+    if a.open and page:
+        threading.Timer(0.5, lambda: webbrowser.open(pair)).start()
     try:
         http.serve_forever()
     except KeyboardInterrupt:

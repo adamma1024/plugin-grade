@@ -29,8 +29,8 @@ When comparing runs, check the plugin hash in each run's header first: the same 
 
 When the user wants a page instead of the chat ("open the dashboard", "I'd rather edit it in a page"):
 run `PGRADE serve --root <folder that holds the plugin> --open` in the background. It serves the page
-and the grading tools on 127.0.0.1:8765 and prints a link with a one-time token; give the user that
-link. The page edits `.plugin-grade/bench.toml` (questions, off-topic probes, rivals, cases, checks,
+and the grading tools on 127.0.0.1:8765 and prints a link; give the user that link. They press Connect with
+Codex and Allow on the consent page (it signs in with their Codex login; no token to copy). The page edits `.plugin-grade/bench.toml` (questions, off-topic probes, rivals, cases, checks,
 rubric lines), runs one area or case after showing the estimate, and shows each Codex session. The
 server starts nested Codex sessions, so it needs the same escalated permissions as `PGRADE run`.
 Saving from the page drops comments in bench.toml.

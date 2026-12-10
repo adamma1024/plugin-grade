@@ -18,6 +18,7 @@ import hmac
 import html
 import json
 import os
+import re
 import secrets
 import subprocess
 import threading
@@ -31,6 +32,12 @@ ACCESS_TTL = 3600
 REFRESH_TTL = 30 * 24 * 3600
 CODE_TTL = 120
 REQUEST_TTL = 600
+REUSE_GRACE = 60          # seconds a rotated refresh token may come back once (two tabs refreshing together)
+CLIENT_IDLE = 24 * 3600   # a registered client with no live tokens is forgotten after this
+MAX_CLIENTS = 500
+MAX_REQUESTS = 200
+# RFC 3986 characters only, so a redirect address can never smuggle text into a CSP or a Location header
+URI_CHARS = re.compile(r"[A-Za-z0-9\-._~:/?\[\]@!$&'()*+,;=%]+")
 SCOPE = "grade"
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
@@ -70,23 +77,40 @@ class CodexAccount:
         if self._cache and self._cache[0] == mtime:
             return self._cache[1]
         info = self._read(f)
-        self._cache = (mtime, info)
+        if info.get("unreadable"):  # Codex may be rewriting the file; one more look before believing it
+            time.sleep(0.05)
+            info = self._read(f)
+        else:
+            self._cache = (mtime, info)
         return info
 
     @staticmethod
     def _read(f: Path) -> dict:
+        """signed_in, or unreadable (a broken or half-written file: neither signed in nor a different account)."""
         try:
             data = json.loads(f.read_text())
-        except (OSError, ValueError):
+        except OSError:
             return {"signed_in": False}
+        except ValueError:
+            return {"signed_in": False, "unreadable": True}
+        if not isinstance(data, dict):
+            return {"signed_in": False, "unreadable": True}
         tokens = data.get("tokens") or {}
-        if tokens.get("id_token"):
+        if not isinstance(tokens, dict):
+            return {"signed_in": False, "unreadable": True}
+        if tokens.get("id_token") is not None:
+            if not isinstance(tokens["id_token"], str):
+                return {"signed_in": False, "unreadable": True}
             try:
                 part = tokens["id_token"].split(".")[1]
                 claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
             except (IndexError, ValueError):
                 claims = {}
+            if not isinstance(claims, dict):
+                claims = {}
             auth = claims.get("https://api.openai.com/auth") or {}
+            if not isinstance(auth, dict):
+                auth = {}
             account = auth.get("chatgpt_account_id") or tokens.get("account_id") or ""
             user = claims.get("sub") or auth.get("chatgpt_user_id") or ""
             if not (account or user):
@@ -122,7 +146,8 @@ class Store:
         self.path = path or state_dir() / "oauth.json"
         self.lock = threading.RLock()
         # tokens: live token hashes; used: rotated-away refresh tokens, to catch a stolen copy coming back
-        self.data = {"clients": {}, "tokens": {}, "used": {}}
+        # devices: paired browsers (hash of the cookie secret)
+        self.data = {"clients": {}, "tokens": {}, "used": {}, "devices": {}}
         try:
             loaded = json.loads(self.path.read_text())
             if isinstance(loaded, dict):
@@ -136,6 +161,14 @@ class Store:
             now = time.time()
             for k in ("tokens", "used"):
                 self.data[k] = {h: v for h, v in self.data[k].items() if v.get("exp", 0) > now}
+            # regression (review): every fresh sign-in registers a client; forget idle ones and cap the rest.
+            live = {v.get("client") for v in self.data["tokens"].values()}
+            clients = {c: v for c, v in self.data["clients"].items()
+                       if c in live or v.get("created", 0) > now - CLIENT_IDLE}
+            if len(clients) > MAX_CLIENTS:
+                keep = sorted(clients, key=lambda c: (c in live, clients[c].get("created", 0)))[-MAX_CLIENTS:]
+                clients = {c: clients[c] for c in keep}
+            self.data["clients"] = clients
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             tmp = self.path.with_name(f".oauth.{secrets.token_hex(4)}.json")
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -196,18 +229,41 @@ class OAuth:
                 "registration_endpoint": f"{base}/register", "revocation_endpoint": f"{base}/revoke",
                 "response_types_supported": ["code"], "grant_types_supported": ["authorization_code", "refresh_token"],
                 "code_challenge_methods_supported": ["S256"], "token_endpoint_auth_methods_supported": ["none"],
-                "revocation_endpoint_auth_methods_supported": ["none"], "scopes_supported": [SCOPE]}
+                "revocation_endpoint_auth_methods_supported": ["none"], "scopes_supported": [SCOPE],
+                "authorization_response_iss_parameter_supported": True}
 
     # -- registration (RFC 7591)
     def _redirect_ok(self, uri) -> bool:
-        if not isinstance(uri, str) or len(uri) > 2000:
+        if not isinstance(uri, str) or len(uri) > 2000 or not URI_CHARS.fullmatch(uri):
             return False
         u = urlsplit(uri)
         if u.scheme not in ("http", "https") or not u.hostname or u.fragment or u.username or u.password:
             return False
+        try:
+            port = u.port
+        except ValueError:
+            return False
         if u.hostname in LOOPBACK:
             return True
-        return self.origin_allowed(f"{u.scheme}://{u.netloc}")
+        return self.origin_allowed(f"{u.scheme}://{u.hostname}" + (f":{port}" if port else ""))
+
+    @staticmethod
+    def origin_of(uri: str) -> str:
+        """scheme://host[:port], rebuilt from parsed parts (never copied from the raw string)."""
+        u = urlsplit(uri)
+        host = f"[{u.hostname}]" if u.hostname and ":" in u.hostname else u.hostname
+        return f"{u.scheme}://{host}" + (f":{u.port}" if u.port else "")
+
+    # -- paired browsers
+    def new_device(self) -> str:
+        raw = secrets.token_urlsafe(32)
+        with self.store.lock:
+            self.store.data["devices"][_hash(raw)] = {"created": int(time.time())}
+            self.store.save()
+        return raw
+
+    def device_ok(self, raw: str | None) -> bool:
+        return bool(raw) and _hash(raw) in self.store.data["devices"]
 
     def register(self, meta) -> dict:
         if not isinstance(meta, dict):
@@ -238,7 +294,7 @@ class OAuth:
         return status, page.replace("__NONCE__", nonce), {"Content-Security-Policy": self.consent_csp(redirect_origin, nonce),
                                                            "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin"}
 
-    def authorize(self, q: dict, base: str) -> tuple[int, str, dict]:
+    def authorize(self, q: dict, base: str, paired: bool = False) -> tuple[int, str, dict]:
         """GET /authorize: (status, html, headers). Errors before the redirect address is trusted never redirect."""
         client = self.store.client(q.get("client_id"))
         if not client:
@@ -259,15 +315,16 @@ class OAuth:
         if resource and resource.rstrip("/") != f"{base}/mcp":
             return back("invalid_target", f"resource must be {base}/mcp")
         req_id = secrets.token_urlsafe(24)
-        site = urlsplit(redirect)
         with self.lock:
             now = time.time()
             self.requests = {k: v for k, v in self.requests.items() if v["exp"] > now}
+            while len(self.requests) >= MAX_REQUESTS:
+                self.requests.pop(next(iter(self.requests)))
             self.requests[req_id] = {"client": q["client_id"], "redirect": redirect, "state": q.get("state"),
                                      "challenge": q["code_challenge"], "resource": f"{base}/mcp",
                                      "exp": now + REQUEST_TTL, "base": base}
-        origin = f"{site.scheme}://{site.netloc}"
-        return self._out(200, self._consent(req_id, client, origin, base), origin)
+        origin = self.origin_of(redirect)
+        return self._out(200, self._consent(req_id, client, origin, base, paired), origin)
 
     def decide(self, form: dict) -> tuple[int, str, dict]:
         """POST /authorize from the consent page. The caller has already checked the Origin is this server."""
@@ -317,16 +374,30 @@ class OAuth:
                 rec = self.store.token(raw, "refresh")
                 if not rec:
                     stale = self.store.data["used"].get(h)
-                    if stale:  # a rotated-away token came back: assume it leaked and end the whole sign-in
-                        self.store.revoke_family(stale["family"])
+                    if stale:
+                        # regression (review): two tabs refreshing together sent the same token twice and the second
+                        # ended the sign-in. One more use right after rotation is a race, not theft.
+                        if not stale.get("graced") and time.time() - stale.get("rotated", 0) <= REUSE_GRACE:
+                            stale["graced"] = True
+                            if stale["account"] == self.account.current().get("key"):
+                                return self.store.issue(stale["client"], stale["account"], family=stale["family"])
+                        else:  # a rotated-away token came back later: assume it leaked and end the whole sign-in
+                            self.store.revoke_family(stale["family"])
                     raise OAuthError("invalid_grant", "the refresh token is unknown, used or expired; connect again")
                 if form.get("client_id") and form["client_id"] != rec["client"]:
                     raise OAuthError("invalid_grant", "the refresh token was issued to another client")
-                if rec["account"] != self.account.current().get("key"):
-                    self.store.revoke_family(rec["family"])
-                    raise OAuthError("invalid_grant", "Codex is now signed in to another account (or signed out); connect again")
+                acct = self.account.current()
+                if rec["account"] != acct.get("key"):
+                    # regression (review): a half-written auth.json read as "signed out" revoked good sign-ins.
+                    # Only a different signed-in account ends the sign-in; otherwise refuse and keep it.
+                    if acct.get("signed_in"):
+                        self.store.revoke_family(rec["family"])
+                        raise OAuthError("invalid_grant", "Codex is now signed in to another account; connect again")
+                    raise OAuthError("invalid_grant", "Codex is signed out (or its login file is unreadable); "
+                                     "sign in to Codex and connect again")
                 del self.store.data["tokens"][h]
-                self.store.data["used"][h] = {"family": rec["family"], "exp": time.time() + REFRESH_TTL}
+                self.store.data["used"][h] = {"family": rec["family"], "client": rec["client"], "account": rec["account"],
+                                              "rotated": time.time(), "exp": time.time() + REFRESH_TTL}
                 return self.store.issue(rec["client"], rec["account"], family=rec["family"])
         raise OAuthError("unsupported_grant_type", "use authorization_code or refresh_token")
 
@@ -357,10 +428,19 @@ class OAuth:
         return (f"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; connect-src 'self'; "
                 f"form-action {targets}; frame-ancestors 'none'; base-uri 'none'")
 
-    def _consent(self, req_id: str, client: dict, site: str, base: str) -> str:
+    def _consent(self, req_id: str, client: dict, site: str, base: str, paired: bool) -> str:
         acct = self.account.current()
         e = html.escape
-        if acct.get("signed_in"):
+        script_on = True
+        if not paired:
+            # regression (review): without this, any local process could press Allow with a forged Origin.
+            account = ('<div class="acct warn"><b>This browser is not paired with plugin-grade yet.</b> '
+                       'Open the pairing link that <code>pgrade serve</code> printed (it opens it for you with '
+                       '<code>--open</code>), then connect again. Pairing proves this is your browser, not another '
+                       'program on the computer; it is needed once per browser.</div>')
+            allow_attr = " disabled"
+            script_on = False
+        elif acct.get("signed_in"):
             who = e(acct.get("email") or acct.get("name") or "this computer's Codex login")
             plan = f" · {e(acct['plan'].capitalize())}" if acct.get("plan") else ""
             account = (f'<div class="acct"><span class="dot"></span>Signed in to Codex as <b>{who}</b>'
@@ -405,7 +485,7 @@ if (b) b.onclick = async () => {{
     }}, 1500);
   }} catch (err) {{ m.textContent = 'Could not start the sign-in: ' + err; b.disabled = false; }}
 }};"""
-        return self._page("Connect to plugin-grade", body, script)
+        return self._page("Connect to plugin-grade", body, script if script_on else "")
 
     @staticmethod
     def _page(title: str, body: str, script: str = "") -> str:

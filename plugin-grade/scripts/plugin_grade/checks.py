@@ -14,8 +14,10 @@ from .bench import Check
 
 # Agent-written code runs in `run` checks (npm test, pytest, make). It gets no network, a throwaway
 # HOME, a scrubbed environment, and on macOS no read access to these credential folders.
-SECRET_DIRS = (".codex", ".ssh", ".aws", ".config/gh", ".gnupg", ".docker", ".kube", ".netrc", ".npmrc",
+SECRET_DIRS = (".codex", ".plugin-grade", ".ssh", ".aws", ".config/gh", ".gnupg", ".docker", ".kube", ".netrc", ".npmrc",
                ".pypirc", ".git-credentials", "Library/Keychains")
+# Local ports checks may not reach: the plugin-grade server itself (set by `pgrade serve`).
+BLOCKED_PORTS: set[int] = set()
 KEEP_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "SHELL", "USER", "LOGNAME")
 
 
@@ -46,8 +48,10 @@ def sandbox_profile(real_home: Path, ws: Path, fake_home: Path) -> str:
     """macOS seatbelt profile: no network except localhost, no reads of credential folders,
     writes only in the workspace, the throwaway HOME and temp folders."""
     rules = ["(version 1)", "(allow default)",
-             "(deny network-outbound (remote ip))", '(allow network-outbound (remote ip "localhost:*"))',
-             "(deny file-write*)"]
+             "(deny network-outbound (remote ip))", '(allow network-outbound (remote ip "localhost:*"))']
+    # regression (review): code under test could call the grader's own API on localhost and start runs.
+    rules += [f'(deny network-outbound (remote ip "localhost:{port}"))' for port in sorted(BLOCKED_PORTS)]
+    rules.append("(deny file-write*)")
     writable = [ws, fake_home, Path("/private/tmp"), Path("/private/var/folders"), Path("/dev")]
     rules.append("(allow file-write* " + " ".join(f"(subpath {_q(w)})" for w in writable) + ")")
     for w in (ws, fake_home):

@@ -10,7 +10,7 @@ import { RunDock } from '@/components/run-dock'
 import { Sidebar } from '@/features/sidebar'
 import { PluginWorkspace } from '@/features/workspace'
 import { GradeProvider } from '@/lib/grade-context'
-import { GradeClient, Redirecting, forgetConnection, initialConnection, saveConnection, type Connection } from '@/lib/mcp'
+import { GradeClient, Redirecting, forgetConnection, initialConnection, mayAutoConnect, saveConnection, type Connection } from '@/lib/mcp'
 import { clearPendingSignIn, pendingSignIn } from '@/lib/oauth'
 
 const LAST = 'plugin-grade.last-plugin'
@@ -49,7 +49,7 @@ export default function App() {
       const params = new URLSearchParams(window.location.search)
       clearPendingSignIn()
       void connect({ url: returning }, () => GradeClient.finishSignIn(returning, params))
-    } else if (initial) {
+    } else if (initial && mayAutoConnect()) {
       void connect(initial)
     }
   }, [initial, connect])

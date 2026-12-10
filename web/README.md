@@ -12,7 +12,8 @@ pnpm build:plugin   # bundle into ../plugin-grade/web/dist, served by `pgrade se
 ```
 
 Start the server first: `../plugin-grade/scripts/pgrade serve --root <folder with plugins>`. Open the
-link it prints, or paste its address and token into the connect screen.
+link it prints and press **Connect with Codex**: the server's consent page asks you to Allow once, then
+the tokens are kept in localStorage (`src/lib/oauth.ts`).
 
 Layout: `src/lib/mcp.ts` (connection), `src/lib/grade-context.tsx` (run state and polling),
 `src/features/*` (one file per tab), `src/components/*` (shared pieces), `src/components/ui/*`

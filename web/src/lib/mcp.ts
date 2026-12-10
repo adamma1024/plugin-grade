@@ -8,6 +8,13 @@ export type Connection = { url: string; token?: string }
 
 const KEY = 'plugin-grade.connection'
 
+let linkNeedsConfirm = false
+
+/** False when the page was opened with a link to a server address this browser has not used: ask first. */
+export function mayAutoConnect() {
+  return !linkNeedsConfirm
+}
+
 /** Read `#mcp=...` (and an optional `&token=`) printed by `pgrade serve`, then fall back to what was saved. */
 export function initialConnection(): Connection | null {
   const hash = new URLSearchParams(window.location.hash.slice(1))
@@ -17,7 +24,16 @@ export function initialConnection(): Connection | null {
     // regression: a crafted link could point the app at another server, which then received every saved bench.
     const url = asked && isLoopback(asked) ? asked : sameOriginUrl()
     const conn: Connection = token ? { url, token } : { url }
-    localStorage.setItem(KEY, JSON.stringify(conn))
+    // regression (review): a link could name a hostile listener on another local port. Only connect by
+    // itself to the usual address or one this browser used before; otherwise just fill in the form.
+    let before: string | null = null
+    try {
+      before = (JSON.parse(localStorage.getItem(KEY) || 'null') as Connection | null)?.url ?? null
+    } catch {
+      before = null
+    }
+    linkNeedsConfirm = !token && url !== sameOriginUrl() && url !== before
+    if (!linkNeedsConfirm) localStorage.setItem(KEY, JSON.stringify(conn))
     history.replaceState(null, '', window.location.pathname + window.location.search) // keep the token out of history
     return conn
   }
@@ -113,6 +129,10 @@ export class GradeClient {
     }
     const code = params.get('code')
     if (!code) throw new Error('The consent page came back without a code. Connect again.')
+    // RFC 9207: the answer must come from the server this page asked, not another one in the middle.
+    if (params.get('iss') !== new URL(url).origin) {
+      throw new Error(`The sign-in answer came from ${params.get('iss') || 'an unnamed server'}, not ${new URL(url).origin}. Connect again.`)
+    }
     if (!params.get('state') || params.get('state') !== provider.expectedState()) {
       throw new Error('The sign-in answer does not match the request this page sent (state). Connect again.')
     }
