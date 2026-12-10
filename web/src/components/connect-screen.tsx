@@ -1,0 +1,63 @@
+import { useState } from 'react'
+import { Loader2Icon, PlugZapIcon } from 'lucide-react'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { sameOriginUrl, type Connection } from '@/lib/mcp'
+
+export function ConnectScreen({ initial, error, busy, onConnect }: {
+  initial: Connection | null
+  error: string | null
+  busy: boolean
+  onConnect: (c: Connection) => void
+}) {
+  const [url, setUrl] = useState(initial?.url ?? sameOriginUrl())
+  const [token, setToken] = useState(initial?.token ?? '')
+  return (
+    <div className="flex min-h-svh items-center justify-center bg-muted/30 p-6">
+      <Card className="w-full max-w-lg">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-xl">
+            <PlugZapIcon className="size-5" /> Plugin Grade
+          </CardTitle>
+          <CardDescription>Score a Codex plugin on real Codex runs, across models. Connect to the grader running on your computer.</CardDescription>
+        </CardHeader>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            onConnect({ url: url.trim(), token: token.trim() })
+          }}
+        >
+          <CardContent className="space-y-4">
+            <div className="space-y-1.5 rounded-lg bg-muted p-3 text-sm">
+              <p className="font-medium">1. Start the grader in the folder with your plugins</p>
+              <pre className="overflow-x-auto rounded bg-background px-2 py-1.5 font-mono text-xs">pgrade serve --root ~/my-plugins</pre>
+              <p className="text-muted-foreground">It prints a link that fills in this form. Or paste the address and token below.</p>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="url">Server address</Label>
+              <Input id="url" value={url} onChange={(e) => setUrl(e.target.value)} className="font-mono text-xs" />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="token">Token</Label>
+              <Input id="token" value={token} onChange={(e) => setToken(e.target.value)} type="password" autoComplete="off" className="font-mono text-xs" />
+            </div>
+            {error && (
+              <Alert variant="destructive">
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+          </CardContent>
+          <CardFooter className="mt-4">
+            <Button type="submit" className="w-full" disabled={busy || !url.trim() || !token.trim()}>
+              {busy && <Loader2Icon className="animate-spin" />}
+              {busy ? 'Connecting…' : 'Connect'}
+            </Button>
+          </CardFooter>
+        </form>
+      </Card>
+    </div>
+  )
+}

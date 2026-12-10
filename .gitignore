@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 .plugin-grade/variants/
 .DS_Store
+web/node_modules/
+web/dist/

@@ -60,6 +60,10 @@ class Trace:
         return int(self.usage.get("input_tokens", 0)) + int(self.usage.get("output_tokens", 0))
 
 
+# Built-in tools Codex reports under server "codex" (regression: counted as a foreign server, which stopped runs).
+CODEX_RESOURCE_TOOLS = {"list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"}
+
+
 def parse(lines, plugins: dict[str, dict]) -> Trace:
     """plugins: name -> {"skills": [...], "mcp": [...]} for every installed plugin."""
     t = Trace()
@@ -111,7 +115,14 @@ def parse(lines, plugins: dict[str, dict]) -> Trace:
                 t.rejected_approvals += 1
         elif kind == "mcp_tool_call":
             srv = item.get("server", "")
-            t.mcp_calls.append({"server": srv, "tool": item.get("tool"), "error": item.get("error")})
+            tool = item.get("tool")
+            t.mcp_calls.append({"server": srv, "tool": tool, "error": item.get("error")})
+            if srv == "codex" and tool in CODEX_RESOURCE_TOOLS:
+                # Codex's own resource tools; they only reach a server when they name one.
+                args = item.get("arguments") if isinstance(item.get("arguments"), dict) else {}
+                srv = args.get("server") or ""
+                if not srv:
+                    continue
             if srv in mcp_owner:
                 pick(mcp_owner[srv])
             else:

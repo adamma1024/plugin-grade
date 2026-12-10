@@ -151,7 +151,8 @@ class ActiveRun:
         self.lock = threading.Lock()
         self.thread = threading.Thread(target=self._main, args=(jobs,), name=f"pgrade-{self.id}", daemon=True)
         self.summary: dict | None = None
-        self.started = datetime.now().isoformat(timespec="seconds")
+        self.started = datetime.now().astimezone().isoformat(timespec="seconds")
+        self.finished: str | None = None
 
     def add_log(self, line: str) -> None:
         with self.lock:
@@ -176,6 +177,8 @@ class ActiveRun:
             self.add_log("error: " + self.error)
             self.add_log(traceback.format_exc(limit=5))
             self.state = "error"
+        finally:
+            self.finished = datetime.now().astimezone().isoformat(timespec="seconds")
 
     def status(self, since: int = 0) -> dict:
         with self.lock:
@@ -184,7 +187,7 @@ class ActiveRun:
             cursor = self.log_base + len(self.log)
             done = len(self.runner.rows)
         return {"run_id": self.id, "run": self.id, "state": self.state, "done": done, "total": self.total,
-                "error": self.error, "log": lines, "cursor": cursor, "started": self.started,
+                "error": self.error, "log": lines, "cursor": cursor, "started": self.started, "finished": self.finished,
                 "stop_reason": self.runner.stop_reason or None, "path": str(self.root)}
 
 

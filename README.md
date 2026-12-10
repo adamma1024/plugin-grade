@@ -48,7 +48,39 @@ plugin-grade/scripts/pgrade --bench .plugin-grade/bench.toml run --yes
 ```
 
 Commands: `doctor`, `inspect`, `lint`, `validate`, `estimate`, `run`, `report`, `evidence`,
-`compare`, `runs`. `run` without `--yes` prints the estimate and exits 3.
+`compare`, `runs`, `mcp`, `serve`. `run` without `--yes` prints the estimate and exits 3.
+
+## Web app
+
+A single page to set up and run everything without going back to the Codex chat: edit the questions,
+off-topic probes, rival plugins, test cases, checks and rubric lines; run one area or one case; watch
+progress; open each Codex session; compare runs.
+
+```bash
+plugin-grade/scripts/pgrade serve --root ~/my-plugins --open
+```
+
+`serve` starts the grading MCP server on `127.0.0.1:8765` and serves the built page from the same
+port. It prints a link with a fresh token in the URL fragment (`#token=...`), which the page reads
+and then removes from the address bar. The server:
+
+- listens on 127.0.0.1 only and requires `Authorization: Bearer <token>` on every MCP request;
+- refuses other `Host` headers (DNS rebinding) and other `Origin`s, except localhost and the ones
+  passed with `--origin`;
+- only opens plugin folders under `--root` (repeatable; default: the current folder);
+- runs one grading run at a time; the page shows the estimate and starts nothing until you confirm.
+
+To use a hosted copy of the page (for example on Vercel) instead, deploy `web/` and start the server
+with `--origin https://your-app.example`. Chrome and Firefox let an HTTPS page call
+`http://127.0.0.1`; Chrome may ask to allow local network access. Safari blocks it, so use the page
+served by `pgrade serve` there.
+
+The same tools are available to any MCP client over stdio with `pgrade mcp` (for example as a
+`[mcp_servers]` entry in Codex): `doctor`, `list_plugins`, `inspect_plugin`, `load_bench`,
+`save_bench`, `estimate`, `start_run`, `run_status`, `stop_run`, `list_runs`, `show_report`,
+`compare_runs`, `get_trial`.
+
+Saving from the page rewrites `bench.toml` without its comments.
 
 ## How a trial is sealed
 
@@ -103,11 +135,15 @@ cd plugin-grade && python3 -m unittest discover -s tests
 ```
 
 The suite includes an offline end-to-end run against `tests/fake_codex.py`, which also simulates the
-catalog-plugin leak.
+catalog-plugin leak, and tests the MCP server over stdio and HTTP.
+
+Web app: `cd web && pnpm install && pnpm build` (type check and bundle). `pnpm build:plugin` writes
+the bundle into `plugin-grade/web/dist`, which `pgrade serve` serves; commit it with UI changes.
 
 ## Layout
 
-- `plugin-grade/`: the plugin (skills, `scripts/pgrade`, `scripts/plugin_grade/`, tests).
+- `plugin-grade/`: the plugin (skills, `scripts/pgrade`, `scripts/plugin_grade/`, tests, `web/dist`).
+- `web/`: the web app source (Vite, React, TypeScript, Tailwind, shadcn/ui; MCP TypeScript SDK).
 - `examples/shipit/`: a worked example bench for a mock deploy plugin.
 - `fixtures/marketplace/`: sample plugins used by the example (shipit, cloudpush, lintdoctor).
 - `index.html`: the design document.

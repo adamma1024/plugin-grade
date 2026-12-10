@@ -116,6 +116,14 @@ class BenchToolTests(Base):
         self.assertTrue(back["exists"])
         self.assertEqual(back["bench"]["cases"][0]["checks"][1]["grep"]["re"], "widget")
 
+    def test_rubric_anchors_written_after_id(self):
+        # regression: browsers order number-like keys first, so the page sends {"1": .., "5": .., "id": ..}
+        self.tool("save_bench", path=str(self.plugin), bench={
+            "plugin": "..", "models": ["m"], "judges": ["j"],
+            "cases": [{"id": "c1", "prompt": "p", "rubric": [{"1": "bad", "5": "good", "id": "r", "ask": "a"}]}]})
+        text = (self.plugin / ".plugin-grade" / "bench.toml").read_text()
+        self.assertLess(text.index('id = "r"'), text.index('1 = "bad"'))
+
     def test_invalid_bench_is_not_written(self):
         r = self.tool("save_bench", path=str(self.plugin), bench={"plugin": "..", "models": []})
         self.assertTrue(r["isError"])
@@ -176,6 +184,7 @@ class RunToolTests(Base):
         st = self.wait(r["run_id"])
         self.assertEqual(st["state"], "done", st)
         self.assertEqual((st["done"], st["total"]), (2, 2))
+        self.assertTrue(st["finished"] and st["finished"] >= st["started"])  # the page shows the real duration
         self.assertTrue(st["log"])
         rep = self.tool("show_report", path=str(self.plugin), run=st["run"])["structuredContent"]
         self.assertIn("strong-model", rep["summary"]["models"])

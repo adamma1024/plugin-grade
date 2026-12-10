@@ -44,6 +44,8 @@ def _flat(d: dict) -> bool:
 
 
 def _emit(prefix: str, d: dict, out: list[str], in_array: bool) -> None:
+    # regression: browsers put number-like keys ("1".."5" rubric anchors) first; keep them after id and ask.
+    d = {**{k: v for k, v in d.items() if not k.isdigit()}, **{k: v for k, v in d.items() if k.isdigit()}}
     for k, v in d.items():
         if v is None or (isinstance(v, dict) and not (in_array and _flat(v))) or _is_table_list(v):
             continue

@@ -175,6 +175,23 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(t.breaches, ["codex_apps"])
         self.assertEqual(t.picks, [])
 
+    def test_codex_builtin_resource_tools_are_not_a_breach(self):
+        # regression: Codex reports its own list_mcp_resources / list_mcp_resource_templates tools under
+        # server "codex"; counting them as a foreign server stopped a whole run (seen with gpt-6.2-sol).
+        ev = '{"type":"item.completed","item":{"type":"mcp_tool_call","server":"codex","tool":"%s","arguments":%s}}'
+        lines = [ev % ("list_mcp_resources", "{}"), ev % ("list_mcp_resource_templates", "{}")]
+        t = trace.parse(lines, self.info)
+        self.assertEqual((t.breaches, t.picks), ([], []))
+
+    def test_codex_builtin_reading_a_plugin_server_counts_as_a_pick(self):
+        ev = '{"type":"item.completed","item":{"type":"mcp_tool_call","server":"codex","tool":"read_mcp_resource","arguments":{"server":"%s","uri":"x://y"}}}'
+        self.assertEqual(trace.parse([ev % "hello-mcp"], self.info).picks, ["hello"])
+        self.assertEqual(trace.parse([ev % "codex_apps"], self.info).breaches, ["codex_apps"])
+
+    def test_other_tools_on_a_server_named_codex_are_still_a_breach(self):
+        lines = ['{"type":"item.completed","item":{"type":"mcp_tool_call","server":"codex","tool":"deploy_site","arguments":{}}}']
+        self.assertEqual(trace.parse(lines, self.info).breaches, ["codex"])
+
     def test_foreign_plugin_read_is_flagged(self):
         # regression: a skill from the account catalog (openai-curated-remote) was read inside a
         # sealed home and went unnoticed, so it competed with the plugins under test.
