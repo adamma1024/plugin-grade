@@ -19,12 +19,16 @@ Everything is driven by plain words through five skills. Files are written for y
 Python 3.11+ and the Codex CLI (on PATH, or the copy inside ChatGPT.app, which is found automatically).
 
 ```bash
-codex plugin marketplace add /path/to/codex-plugin-grader
+codex plugin marketplace add adamma1024/plugin-grade
 ```
 
 ```bash
 codex plugin add plugin-grade@plugin-grade
 ```
+
+Then quit and reopen the ChatGPT app (or start a new Codex session) so it loads the five skills; type `$grade`
+to see them. To update later: `codex plugin marketplace upgrade plugin-grade`, then the `add` command again.
+Working from a clone instead: `codex plugin marketplace add /path/to/plugin-grade`.
 
 ## Use
 

@@ -2,22 +2,45 @@
   "name": "plugin-grade",
   "version": "0.1.0",
   "description": "Grade a Codex plugin across models: does Codex pick it for the questions you care about (GEO), does it make the work better on your own test cases, and what to change. Everything is driven by plain words.",
-  "author": { "name": "plugin-grade" },
+  "author": {
+    "name": "plugin-grade",
+    "url": "https://github.com/adamma1024/plugin-grade"
+  },
   "license": "MIT",
-  "keywords": ["eval", "benchmark", "grading", "geo", "plugins", "skills", "rubric"],
+  "keywords": [
+    "eval",
+    "benchmark",
+    "grading",
+    "geo",
+    "plugins",
+    "skills",
+    "rubric"
+  ],
   "skills": "./skills/",
   "interface": {
     "displayName": "Plugin Grade",
-    "shortDescription": "Benchmark and grade Codex plugins across models",
+    "shortDescription": "Grade Codex plugins by model",
     "longDescription": "Plugin Grade tests a Codex plugin the way users meet it. It runs real Codex sessions on several models in sealed environments, measures whether the model picks the plugin, whether the plugin improves results on your own cases (checks plus a blind judge panel), and turns failures into concrete, verified changes.",
     "developerName": "plugin-grade",
     "category": "Developer Tools",
-    "capabilities": ["Read", "Write"],
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
     "defaultPrompt": [
       "Grade the plugin in this folder",
       "Why doesn't Codex pick my plugin on small models?",
       "Benchmark my plugin on gpt-6.2-sol and gpt-6-luna"
     ],
-    "brandColor": "#FF4A1C"
-  }
+    "brandColor": "#FF4A1C",
+    "logo": "./assets/logo.svg",
+    "composerIcon": "./assets/icon.svg",
+    "websiteURL": "https://plugin-grade.vercel.app",
+    "supportURL": "https://github.com/adamma1024/plugin-grade/issues",
+    "privacyPolicyURL": "https://github.com/adamma1024/plugin-grade/blob/main/PRIVACY.md",
+    "termsOfServiceURL": "https://github.com/adamma1024/plugin-grade/blob/main/LICENSE"
+  },
+  "homepage": "https://plugin-grade.vercel.app",
+  "repository": "https://github.com/adamma1024/plugin-grade",
+  "requires_local_executor": true
 }
