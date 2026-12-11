@@ -8,6 +8,35 @@ from pathlib import Path
 
 from .codexenv import MARKET
 
+FOREIGN = re.compile(r"/plugins/cache/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/")
+CACHE = f"plugins/cache/{MARKET}"
+
+
+def skill_reads(cmd: str, names) -> list[str]:
+    """Plugins whose SKILL.md this command reads, in the order they appear in it.
+
+    A pick is opening a skill's instructions: `<plugin>/<version>/skills/<skill>/SKILL.md` under the
+    private marketplace cache (absolute, or relative after `cd` into the cache). Listing or searching
+    a plugin folder is not a pick.
+    """
+    if CACHE not in cmd:
+        return []
+    alt = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    if not alt:
+        return []
+    rx = re.compile(r"(?:^|[\s/'\"=])(" + alt + r")/[^/\s'\"]+/skills/[^\s'\"]*SKILL\.md")
+    hits = [(m.start(), m.group(1)) for m in rx.finditer(cmd)]
+    # `cd .../pgrade/<plugin>[/<version>] && cat skills/x/SKILL.md`
+    cd = re.compile(r"\bcd\s+['\"]?[^\s'\";&|]*" + re.escape(CACHE) + r"/(" + alt + r")(?:/[^\s'\";&|]*)?['\"]?\s*(?:&&|;)")
+    for m in cd.finditer(cmd):
+        if re.search(r"(?:^|[\s/'\"])skills/[^\s'\"]*SKILL\.md", cmd[m.end():]):
+            hits.append((m.start(), m.group(1)))
+    out = []
+    for _, name in sorted(hits):
+        if name not in out:
+            out.append(name)
+    return out
+
 
 @dataclass
 class Trace:
@@ -18,6 +47,7 @@ class Trace:
     usage: dict = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     breaches: list[str] = field(default_factory=list)  # MCP servers outside the plugins under test
+    foreign: list[str] = field(default_factory=list)   # plugin@marketplace read but not under test
     rejected_approvals: int = 0
     events: int = 0
 
@@ -30,13 +60,20 @@ class Trace:
         return int(self.usage.get("input_tokens", 0)) + int(self.usage.get("output_tokens", 0))
 
 
+# Built-in tools Codex reports under server "codex" (regression: counted as a foreign server, which stopped runs).
+CODEX_RESOURCE_TOOLS = {"list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"}
+
+
 def parse(lines, plugins: dict[str, dict]) -> Trace:
     """plugins: name -> {"skills": [...], "mcp": [...]} for every installed plugin."""
     t = Trace()
-    paths = {name: f"/plugins/cache/{MARKET}/{name}/" for name in plugins}
     mcp_owner = {srv: name for name, info in plugins.items() for srv in info.get("mcp", [])}
-    skill_re = {name: re.compile(r"\b" + re.escape(name) + r":(" + "|".join(map(re.escape, info.get("skills", []))) + r")\b")
-                for name, info in plugins.items() if info.get("skills")}
+
+    def scan_foreign(text):
+        for mkt, name in FOREIGN.findall(text):
+            ref = f"{name}@{mkt}"
+            if mkt != MARKET and ref not in t.foreign:
+                t.foreign.append(ref)
 
     def pick(name):
         if name not in t.picks:
@@ -66,23 +103,28 @@ def parse(lines, plugins: dict[str, dict]) -> Trace:
             continue
         kind = item.get("type")
         if kind == "agent_message":
-            text = item.get("text", "")
-            t.messages.append(text)
-            for name, rx in skill_re.items():
-                if rx.search(text):
-                    pick(name)
+            t.messages.append(item.get("text", ""))
         elif kind == "command_execution":
             cmd = item.get("command", "")
             t.commands.append({"command": cmd, "exit_code": item.get("exit_code"),
                                "output": (item.get("aggregated_output") or "")[-800:]})
-            for name, frag in paths.items():
-                if frag in cmd:
-                    pick(name)
+            for name in skill_reads(cmd, plugins):
+                pick(name)
+            scan_foreign(cmd)
             if "approval request failed" in (item.get("aggregated_output") or "") or item.get("status") == "declined":
                 t.rejected_approvals += 1
         elif kind == "mcp_tool_call":
             srv = item.get("server", "")
-            t.mcp_calls.append({"server": srv, "tool": item.get("tool"), "error": item.get("error")})
+            tool = item.get("tool")
+            t.mcp_calls.append({"server": srv, "tool": tool, "error": item.get("error")})
+            if srv == "codex" and tool in CODEX_RESOURCE_TOOLS:
+                # Codex's own resource tools; they only reach a server when they name one.
+                args = item.get("arguments")
+                if isinstance(args, dict):  # anything else stays a breach on "codex" (fail closed)
+                    target = args.get("server")
+                    if target in (None, ""):
+                        continue
+                    srv = str(target)
             if srv in mcp_owner:
                 pick(mcp_owner[srv])
             else:
@@ -92,10 +134,8 @@ def parse(lines, plugins: dict[str, dict]) -> Trace:
         elif kind == "error":
             t.errors.append(item.get("message", "error item"))
         else:
-            blob = json.dumps(item)
-            for name, frag in paths.items():
-                if frag in blob:
-                    pick(name)
+            for name in skill_reads(json.dumps(item), plugins):
+                pick(name)
     return t
 
 

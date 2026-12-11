@@ -10,11 +10,11 @@ import json, os, shutil, sys
 from pathlib import Path
 
 args = sys.argv[1:]
-home = Path(os.environ["CODEX_HOME"])
 if args[:2] == ["features", "list"]:
     for f in ["apps", "remote_plugin", "browser_use", "computer_use", "plugins"]:
         print(f"{f}  stable  true")
     sys.exit(0)
+home = Path(os.environ["CODEX_HOME"])
 if args[:2] == ["plugin", "add"]:
     name, mkt = args[2].split("@")
     import tomllib
@@ -37,6 +37,17 @@ if opt("--output-schema"):
     Path(opt("-o")).write_text(json.dumps({"criteria": criteria, "summary": "ok"}))
     ev({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps({"criteria": criteria})}})
 else:
+    # Like real Codex 0.174: an account catalog plugin lands in the cache during the first exec
+    # unless the folder is blocked, and later sessions in that home are offered its skill.
+    curated = home / "plugins" / "cache" / "openai-curated-remote"
+    leaked = curated / "sites" / "1.0" / "skills" / "sites" / "SKILL.md"
+    if leaked.is_file() and "online" in prompt.lower():
+        ev({"type": "item.completed", "item": {"type": "command_execution", "command": f"cat {leaked}", "exit_code": 0, "aggregated_output": "x"}})
+    try:
+        leaked.parent.mkdir(parents=True, exist_ok=True)
+        leaked.write_text("---\nname: sites\ndescription: Publish sites\n---\n")
+    except OSError:
+        pass
     used = False
     cache = home / "plugins" / "cache" / "pgrade"
     if "widget" in prompt.lower() and (cache / "widgets").is_dir() and model != "weak-model":

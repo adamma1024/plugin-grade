@@ -43,7 +43,8 @@ class Plugin:
     def content_hash(self) -> str:
         h = hashlib.sha256()
         for p in sorted(self.root.rglob("*")):
-            if p.is_file() and ".git" not in p.parts and ".plugin-grade" not in p.parts and "node_modules" not in p.parts:
+            rel = p.relative_to(self.root).parts
+            if p.is_file() and not {".git", ".plugin-grade", "node_modules"} & set(rel):
                 h.update(str(p.relative_to(self.root)).encode())
                 h.update(p.read_bytes())
         return h.hexdigest()[:12]

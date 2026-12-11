@@ -37,6 +37,10 @@ def build(run_dir: Path) -> str:
     if big:
         out.append(f"- large skills (loaded whole on every use): {', '.join(f'{s.name} ~{s.tokens} tokens' for s in big)}")
 
+    li = summary.get("listing")
+    if li and li["findings"]:
+        out += ["", f"## Listing findings ({li['score']}/100)", ""]
+        out += [f"- `{f['field']}`: {f['why']} Fix: {f['fix']}" for f in li["findings"]]
     out += ["", "## Report card", ""]
     for m, r in summary["models"].items():
         bits = []

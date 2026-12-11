@@ -6,6 +6,7 @@ drafts the file can repair it without guessing.
 from __future__ import annotations
 
 import hashlib
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -87,6 +88,7 @@ class Geo:
     competitors: list[str]
     holdout: float = 0.0
     web_search: bool = False
+    workspace: Path | None = None  # folder discovery trials start in (read-only)
 
 
 @dataclass
@@ -146,6 +148,15 @@ def _check(raw, where: str) -> Check:
             raise BenchError(f"{where}: {kind} needs {{ file = \"glob\", re = \"regex\" }}")
     elif not isinstance(spec, str) or not spec.strip():
         raise BenchError(f"{where}: {kind} needs a non-empty string")
+    pattern = spec["file"] if kind in ("grep", "not_grep") else spec if kind == "file_exists" else None
+    if pattern is not None and (Path(pattern).is_absolute() or ".." in Path(pattern).parts):
+        raise BenchError(f"{where}: {pattern!r} must be a relative path inside the workspace")
+    rx = spec["re"] if kind in ("grep", "not_grep") else spec if kind == "output_regex" else None
+    if rx is not None:
+        try:
+            re.compile(rx)
+        except re.error as e:
+            raise BenchError(f"{where}: bad regex {rx!r}: {e}") from e
     return Check(kind=kind, spec=spec)
 
 
@@ -162,6 +173,17 @@ def _criterion(raw, where: str) -> Criterion:
         raise BenchError(f"{where}.{cid}: weight must be a positive number")
     anchors = {k: str(v) for k, v in raw.items() if k in ("1", "2", "3", "4", "5")}
     return Criterion(id=cid.strip(), ask=ask.strip(), weight=float(weight), anchors=anchors)
+
+
+CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def _bool(value, where: str, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise BenchError(f"{where}: must be true or false without quotes")
+    return value
 
 
 def load(path: str | Path) -> Bench:
@@ -184,6 +206,9 @@ def load(path: str | Path) -> Bench:
     models = [ModelSpec.parse(m) for m in _list_of_str(data.get("models"), "models")]
     if not models:
         raise BenchError("models: list at least one model, e.g. [\"gpt-6.2-sol\", \"gpt-6-luna:low\"]")
+    raws = [m.raw for m in models]
+    if len(set(raws)) != len(raws):
+        raise BenchError(f"models: {sorted({r for r in raws if raws.count(r) > 1})} listed twice; list each model once")
     judges = [ModelSpec.parse(m) for m in _list_of_str(data.get("judges"), "judges")]
 
     def pos_int(key, default, lo=1, hi=1000):
@@ -213,8 +238,14 @@ def load(path: str | Path) -> Bench:
             recommend=_list_of_str(g.get("recommend"), "geo.recommend"),
             competitors=_list_of_str(g.get("competitors"), "geo.competitors"),
             holdout=float(holdout),
-            web_search=bool(g.get("web_search", False)),
+            web_search=_bool(g.get("web_search"), "geo.web_search"),
         )
+        gws = g.get("workspace")
+        if gws is not None:
+            if not isinstance(gws, str) or not (root / gws).is_dir():
+                raise BenchError(f"geo.workspace: {root / str(gws)} is not a folder. Point it at a small project like the "
+                                 "ones your users have open, so questions such as 'deploy this app' make sense.")
+            geo.workspace = (root / gws).resolve()
 
     cases: list[Case] = []
     seen = set()
@@ -223,8 +254,8 @@ def load(path: str | Path) -> Bench:
         if not isinstance(raw, dict):
             raise BenchError(f"{where}: must be a table ([[cases]])")
         cid = raw.get("id")
-        if not isinstance(cid, str) or not cid.strip():
-            raise BenchError(f"{where}: needs id = \"short-name\"")
+        if not isinstance(cid, str) or not CASE_ID.match(cid):
+            raise BenchError(f"{where}: id must be a short name of letters, digits, '.', '_' or '-' (up to 64), e.g. \"deploy-staging\"")
         if cid in seen:
             raise BenchError(f"{where}: id '{cid}' is used twice")
         seen.add(cid)
@@ -248,20 +279,39 @@ def load(path: str | Path) -> Bench:
         t = raw.get("timeout_sec", timeout)
         if not isinstance(t, int) or not 30 <= t <= 7200:
             raise BenchError(f"{where}.timeout_sec: whole number from 30 to 7200")
-        cases.append(Case(cid.strip(), prompt.strip(), ws_path, checks, rubric, t, bool(raw.get("network", False))))
+        cases.append(Case(cid, prompt.strip(), ws_path, checks, rubric, t, _bool(raw.get("network"), f"{where}.network")))
 
-    if geo is None and not cases:
-        raise BenchError("bench.toml has neither [geo] nor [[cases]]; add at least one")
     if any(c.rubric for c in cases) and not judges:
         raise BenchError("judges: rubric lines need at least one judge model, e.g. judges = [\"gpt-6.2-astra\"]")
 
     providers = data.get("providers", {}) or {}
     if not isinstance(providers, dict):
         raise BenchError("[providers]: must be a table of tables")
+    for name, prov in providers.items():
+        if not isinstance(prov, dict) or not all(isinstance(v, (str, int, float, bool, dict, list)) for v in prov.values()):
+            raise BenchError(f"providers.{name}: must be a table like [providers.{name}] with base_url = \"...\", env_key = \"...\"")
     for m in models + judges:
         if m.provider and m.provider not in providers:
             raise BenchError(f"models: '{m.raw}' uses provider '{m.provider}', but [providers.{m.provider}] is not defined")
 
-    weights = {"checks": 1.0, "rubric": 1.0, **(data.get("score", {}) or {})}
-    pass_lines = {**DEFAULT_PASS, **(data.get("pass", {}) or {})}
+    score = data.get("score", {})
+    if not isinstance(score, dict):
+        raise BenchError("score: must be a table, e.g. [score] checks = 1, rubric = 1")
+    for k, v in score.items():
+        if k not in ("checks", "rubric") or isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+            raise BenchError(f"score.{k}: only checks and rubric, each a weight of 0 or more")
+    if score and not sum(score.get(k, 1.0) for k in ("checks", "rubric")) > 0:
+        raise BenchError("score: checks and rubric cannot both be 0")
+    weights = {"checks": 1.0, "rubric": 1.0, **score}
+    pl = data.get("pass", {})
+    if not isinstance(pl, dict):
+        raise BenchError("pass: must be a table, e.g. [pass] selection = 60")
+    for k, v in pl.items():
+        if k not in DEFAULT_PASS:
+            raise BenchError(f"pass.{k}: unknown; use {', '.join(DEFAULT_PASS)}")
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not -100 <= v <= 100:
+            raise BenchError(f"pass.{k}: a number of points from -100 to 100")
+    pass_lines = {**DEFAULT_PASS, **pl}
+    if geo is None and not cases:
+        raise BenchError("bench.toml has neither [geo] nor [[cases]]; add at least one")
     return Bench(path, plugin, models, trials, parallel, timeout, judges, geo, cases, providers, weights, pass_lines)

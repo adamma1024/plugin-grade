@@ -5,6 +5,8 @@ Judges are blind: they never see the model name or whether the plugin was on.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
+import re
 from pathlib import Path
 
 from .bench import Case
@@ -34,7 +36,46 @@ SCHEMA = {
 MAX_DIFF = 60_000
 
 
-def prompt(case: Case, final_message: str, diff: str, commands: list[dict], checks: list[dict]) -> str:
+CACHE_PATH = re.compile(r"\S*/plugins/cache/\S*")
+
+
+URL = re.compile(r"https?://[^\s)\]>\"']+")
+
+
+def blind(text: str, hide, soft=()) -> str:
+    """Remove what would tell the judge which arm it is grading.
+
+    hide: the target's name and aliases, masked as whole words (outside URLs, which the judge may need
+    to check). soft: rival names, often common words (github, sites), masked only as `name:skill` or
+    `name@market`. Plugin cache paths are masked too.
+    """
+    text = CACHE_PATH.sub("<path>", text)
+    urls: list[str] = []
+
+    def keep(m):
+        urls.append(m.group(0))
+        return f"\x00{len(urls) - 1}\x00"
+
+    text = URL.sub(keep, text)
+    for name in sorted({h for h in [*hide, *soft] if h}, key=len, reverse=True):
+        text = re.sub(r"(?i)(?<![A-Za-z0-9])" + re.escape(name) + r"[:@][A-Za-z0-9._-]+", "<tool>", text)
+    for name in sorted({h for h in hide if h}, key=len, reverse=True):
+        text = re.sub(r"(?i)(?<![A-Za-z0-9])" + re.escape(name) + r"(?![A-Za-z0-9])", "<tool>", text)
+    return re.sub(r"\x00(\d+)\x00", lambda m: urls[int(m.group(1))], text)
+
+
+def prompt(case: Case, final_message: str, diff: str, commands: list[dict], checks: list[dict], hide=(), soft=()) -> str:
+    """hide: plugin names and aliases to mask, so the judge cannot tell with-plugin from without."""
+    # Mask the same words everywhere, so the rubric still lines up with the reply and the diff.
+    # Commands that only open plugin files exist only in the with-plugin arm, so they are left out.
+    final_message = blind(final_message, hide, soft)
+    diff = blind(diff, hide, soft)
+    commands = [{**c, "command": blind(c.get("command", ""), hide, soft)} for c in commands
+                if "/plugins/cache/" not in c.get("command", "") and "SKILL.md" not in c.get("command", "")]
+    checks = [{**c, "check": blind(c.get("check", ""), hide, soft)} for c in checks]
+    case = replace(case, prompt=blind(case.prompt, hide, soft),
+                   rubric=[replace(c, ask=blind(c.ask, hide, soft), anchors={k: blind(v, hide, soft) for k, v in c.anchors.items()})
+                           for c in case.rubric])
     rubric = []
     for c in case.rubric:
         anchors = "".join(f"\n    {k}: {v}" for k, v in sorted(c.anchors.items()))
@@ -78,11 +119,16 @@ def write_schema(path: Path) -> Path:
 def parse_verdict(text: str, case: Case) -> dict:
     """-> {"scores": {id: int}, "evidence": {id: str}, "summary": str} or raises ValueError."""
     data = json.loads(text)
+    if not isinstance(data, dict) or not isinstance(data.get("criteria", []), list):
+        raise ValueError("judge reply is not an object with a criteria list")
     want = {c.id for c in case.rubric}
     scores, evidence = {}, {}
     for entry in data.get("criteria", []):
+        if not isinstance(entry, dict):
+            raise ValueError(f"judge criteria entry is not an object: {entry!r}"[:200])
         cid = entry.get("id")
-        if cid in want and isinstance(entry.get("score"), int) and 1 <= entry["score"] <= 5:
+        sc = entry.get("score")
+        if cid in want and isinstance(sc, int) and not isinstance(sc, bool) and 1 <= sc <= 5:
             scores[cid] = entry["score"]
             evidence[cid] = str(entry.get("evidence", ""))[:600]
     missing = want - scores.keys()

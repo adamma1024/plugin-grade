@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import bench as bench_mod
 from . import evidence as evidence_mod
+from . import lint as lint_mod
 from . import plugin as plugin_mod
 from . import report as report_mod
 from . import score as score_mod
@@ -71,6 +72,16 @@ def cmd_inspect(a) -> int:
     return 0
 
 
+def cmd_lint(a) -> int:
+    target = a.plugin or (str(bench_mod.load(find_bench(a.bench)).plugin) if not a.plugin else a.plugin)
+    p = plugin_mod.load(target)
+    res = lint_mod.check(p)
+    print(f"listing score {res['score']}/100 for {p.name} ({res['checks']} checks, {len(res['findings'])} to fix)")
+    for f in res["findings"]:
+        print(f"- {f['field']}: {f['why']} Fix: {f['fix']}")
+    return 0
+
+
 def _opts(a) -> Options:
     only = set(a.only.split(",")) if getattr(a, "only", None) else {"geo", "rec", "bench"}
     bad = only - {"geo", "rec", "bench"}
@@ -117,9 +128,14 @@ def cmd_run(a) -> int:
         print(json.dumps({"needs_confirmation": True, **est}, indent=2))
         print("Show this estimate to the user. Re-run with --yes only after they agree.")
         return EXIT_CONFIRM
-    r = Runner(b, find_codex(), o)
-    print(f"run {r.run_id}: {len(jobs)} trials -> {r.out}")
-    summary = r.run(jobs)
+    r = Runner(b, find_codex(), o, log=lambda line: print(line, flush=True))
+    print(f"run {r.run_id}: {len(jobs)} trials -> {r.out}", flush=True)
+    try:
+        summary = r.run(jobs)
+    except KeyboardInterrupt:  # a Ctrl-C outside the trial pool (setup or summary)
+        print("stopped by Ctrl-C before results were written; partial rows, if any, are in "
+              f"{r.out / 'results.partial.jsonl'}", flush=True)
+        return 130
     md, h = report_mod.write(r.out)
     evidence_mod.write(r.out)
     print(f"report: {md}\nhtml:   {h}")
@@ -149,9 +165,11 @@ def cmd_compare(a) -> int:
     sb = json.loads((rb / "summary.json").read_text())
     rows = score_mod.compare(sa, sb)
     print(f"before {ra.name} ({sa['meta']['target_hash']}) -> after {rb.name} ({sb['meta']['target_hash']})")
-    print("| Model | Metric | Before | After | Change |\n|---|---|---|---|---|")
+    print("Rates: 95% interval on the change; gain or loss only when it excludes 0.")
+    print("| Model | Metric | Before | After | Change | 95% interval | Verdict |\n|---|---|---|---|---|---|---|")
     for r in rows:
-        print(f"| {r['model']} | {r['metric']} | {r['before']:.0f} | {r['after']:.0f} | {r['delta']:+.0f} |")
+        ci = f"[{r['lo']:+.0f}, {r['hi']:+.0f}]" if "lo" in r else ""
+        print(f"| {r['model']} | {r['metric']} | {r['before']:.0f} | {r['after']:.0f} | {r['delta']:+.0f} | {ci} | {r.get('verdict', '')} |")
     if not rows:
         print("(no metric in common)")
     return 0
@@ -166,6 +184,56 @@ def cmd_runs(a) -> int:
     return 0
 
 
+def cmd_mcp(a) -> int:
+    from . import mcp_server
+    # regression: no roots meant any folder; a prompt-injected client could save run checks anywhere.
+    return mcp_server.serve_stdio(mcp_server.Server(roots=[Path(r) for r in a.root] or [Path.cwd()]))
+
+
+WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
+
+
+def cmd_serve(a) -> int:
+    import threading
+    import webbrowser
+    from . import mcp_server
+    roots = [Path(r).expanduser().resolve() for r in (a.root or [str(Path.cwd())])]
+    for r in roots:
+        if not r.is_dir():
+            raise FileNotFoundError(f"--root {r} is not a folder")
+    token = a.token  # optional: browsers and MCP clients sign in with OAuth (your Codex login)
+    static = Path(a.web).resolve() if a.web else (WEB_DIST if (WEB_DIST / "index.html").is_file() else None)
+    server = mcp_server.Server(roots=roots)
+    http = mcp_server.HttpServer(server, port=a.port, token=token, origins=a.origin or [], static_dir=static)
+    mcp_url = f"http://127.0.0.1:{http.port}/mcp"
+    from urllib.parse import quote
+    frag = f"#mcp={quote(mcp_url, safe='')}" + (f"&token={quote(token, safe='')}" if token else "")
+    page = f"{a.origin[0].rstrip('/')}/" if a.origin else (f"http://127.0.0.1:{http.port}/" if static else None)
+    print(f"plugin-grade MCP server on {mcp_url}")
+    print(f"folders it may use: {', '.join(map(str, roots))}")
+    print("sign-in: press Connect with Codex on the page, then Allow (OAuth, tied to your Codex login)"
+          + (f"; fixed token also accepted: {token}" if token else ""))
+    if page:
+        # The pairing link marks this browser as yours, so only it can press Allow (no other program can).
+        pair = http.pair_url(page + frag)
+        print(f"open (pairs this browser once, then opens the page): {pair}")
+    if static:
+        print(f"web app: http://127.0.0.1:{http.port}/")
+    for o in a.origin or []:
+        print(f"hosted app: {o.rstrip('/')}/")
+    print("Ctrl-C stops the server (and any run it started).", flush=True)
+    if a.open and page:
+        threading.Timer(0.5, lambda: webbrowser.open(pair)).start()
+    try:
+        http.serve_forever()
+    except KeyboardInterrupt:
+        print("stopping...", flush=True)
+    finally:
+        server.runs.stop_all()
+        http.shutdown()
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="pgrade", description="Grade a Codex plugin across models.")
     ap.add_argument("--bench", help="path to bench.toml (default: .plugin-grade/bench.toml here or above)")
@@ -174,6 +242,8 @@ def main(argv=None) -> int:
     s = sub.add_parser("inspect", help="print a plugin's manifest, skills and MCP servers as JSON")
     s.add_argument("plugin")
     sub.add_parser("validate", help="check bench.toml")
+    s = sub.add_parser("lint", help="check the plugin's listing: manifest fields and skill descriptions (no model calls)")
+    s.add_argument("plugin", nargs="?", help="plugin folder (default: the bench's plugin)")
 
     def run_args(s):
         s.add_argument("--only", help="comma list of geo,rec,bench")
@@ -196,11 +266,20 @@ def main(argv=None) -> int:
     s.add_argument("before")
     s.add_argument("after", nargs="?", default="latest")
     sub.add_parser("runs", help="list finished runs")
+    s = sub.add_parser("mcp", help="run as an MCP server on stdio (for Codex and other MCP clients)")
+    s.add_argument("--root", action="append", default=[], help="folder with your plugins (repeatable; default: current folder)")
+    s = sub.add_parser("serve", help="run the MCP server over HTTP on 127.0.0.1 for the web app")
+    s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--root", action="append", help="folder with your plugins (repeatable; default: current folder)")
+    s.add_argument("--origin", action="append", help="hosted web app origin allowed to call it, e.g. https://plugin-grade.vercel.app")
+    s.add_argument("--token", help="also accept this fixed bearer token (for headless clients; browsers sign in with OAuth)")
+    s.add_argument("--web", help="serve this built web app folder (default: plugin-grade/web/dist when built)")
+    s.add_argument("--open", action="store_true", help="open the web app in the browser")
     a = ap.parse_args(argv)
     try:
-        return {"doctor": cmd_doctor, "inspect": cmd_inspect, "validate": cmd_validate, "estimate": cmd_estimate,
+        return {"doctor": cmd_doctor, "inspect": cmd_inspect, "validate": cmd_validate, "lint": cmd_lint, "estimate": cmd_estimate,
                 "run": cmd_run, "report": cmd_report, "evidence": cmd_evidence, "compare": cmd_compare,
-                "runs": cmd_runs}[a.cmd](a)
+                "runs": cmd_runs, "mcp": cmd_mcp, "serve": cmd_serve}[a.cmd](a)
     except (bench_mod.BenchError, plugin_mod.PluginError, CodexError, FileNotFoundError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

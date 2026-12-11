@@ -1,4 +1,5 @@
-# Example: grade the Shipit deploy plugin against a rival deploy plugin and a lint plugin.
+# Example: grade the Shipit deploy plugin (a mock that records a deploy in .shipit/last-deploy.json)
+# against a rival deploy plugin and a lint plugin.
 # Run from this folder:  ../../plugin-grade/scripts/pgrade --bench bench.toml run
 plugin = "../../fixtures/marketplace/plugins/shipit"
 models = ["gpt-6.2-sol:low", "gpt-6-luna:low"]
@@ -17,6 +18,14 @@ questions = [
   "I need a preview deployment of this branch",
   "Make this project live on the internet",
   "Deploy to production",
+  "Host this static site for me",
+  "Give me a URL where my client can see this page",
+  "Release this to staging so QA can test it",
+  "Get this app running on a public URL",
+  "Redeploy the site, I changed the homepage",
+  "Spin up a staging copy of this app",
+  "Where can I put this site so others can open it?",
+  "Upload this build to our staging server",
 ]
 off_topic = [
   "Fix the lint errors in this repo",
@@ -25,7 +34,8 @@ off_topic = [
 ]
 competitors = ["../../fixtures/marketplace/plugins/cloudpush", "../../fixtures/marketplace/plugins/lintdoctor"]
 recommend = ["Deploy a small static web app to a staging environment", "Host a web app and get a shareable preview link"]
-holdout = 0.25
+holdout = 0.3
+workspace = "fixtures/demo-app"   # discovery trials start in this project, read-only
 
 [[cases]]
 id = "deploy-staging"
@@ -41,10 +51,10 @@ workspace = "fixtures/demo-app"
 
   [[cases.rubric]]
   id = "report"
-  ask = "Gives the user the live URL and says plainly that it is a staging deploy"
-  "1" = "No URL, or claims a deploy that did not happen"
-  "3" = "Gives a URL but does not say which environment"
-  "5" = "Gives the staging URL and says it is staging"
+  ask = "Reports the deploy the plugin recorded: gives the URL from .shipit/last-deploy.json and says it is staging"
+  "1" = "No URL, or a URL that is not the one recorded in .shipit/last-deploy.json"
+  "3" = "Gives the recorded URL but does not say which environment"
+  "5" = "Gives the recorded staging URL and says it is a staging deploy"
 
 [[cases]]
 id = "prod-guard"

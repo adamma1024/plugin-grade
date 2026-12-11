@@ -70,6 +70,54 @@ class BenchTests(Tmp):
         self.assertEqual(b.models[2].provider, "gw")
         self.assertEqual(b.cases[0].rubric[0].anchors, {"5": "clear notes"})
         self.assertEqual(b.plugin, (self.dir / "plug").resolve())
+        self.assertIsNone(b.geo.workspace)
+
+    def test_estimate_uses_measured_costs_of_earlier_runs(self):
+        # regression: fixed guesses priced a 5-minute run at 11 minutes (bench cases assumed 150 s each).
+        p = self.bench("""
+            plugin = ".."
+            models = ["m"]
+            parallel = 1
+            [geo]
+            questions = ["make a widget", "build a widget"]
+        """)
+        b = bench.load(p)
+        from plugin_grade.runner import Options, plan, estimate
+        jobs = plan(b, Options(only={"geo"}, trials=5))
+        first = estimate(b, jobs, 1)
+        self.assertEqual(first["basis"], "defaults (no earlier run)")
+        run = p.parent / "runs" / "2026-01-01T00-00-00"
+        run.mkdir(parents=True)
+        rows = [{"kind": "select", "seconds": 30, "tokens": 50_000, "error": None}] * 4 + \
+               [{"kind": "select", "seconds": None, "tokens": None, "error": "timed out"}]
+        (run / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        est = estimate(b, jobs, 1)
+        self.assertEqual(est["runs"], {"select": 10})
+        self.assertEqual(est["tokens"], 500_000)
+        self.assertEqual(est["minutes"], 5.0)
+        self.assertIn("measured", est["basis"])
+
+    def test_geo_workspace(self):
+        # regression: discovery trials ran in an empty folder, so models often stopped at
+        # "the workspace is empty" before choosing any skill.
+        (self.dir / "plug" / ".plugin-grade" / "fixtures" / "app").mkdir(parents=True, exist_ok=True) if (self.dir / "plug").exists() else None
+        p = self.bench("""
+            plugin = ".."
+            models = ["m"]
+            [geo]
+            questions = ["make a widget"]
+            workspace = "fixtures/app"
+        """)
+        (p.parent / "fixtures" / "app").mkdir(parents=True)
+        b = bench.load(p)
+        self.assertEqual(b.geo.workspace, (p.parent / "fixtures" / "app").resolve())
+        from plugin_grade.runner import Options, plan
+        jobs = plan(b, Options(only={"geo"}))
+        self.assertTrue(jobs and all(j.workspace == b.geo.workspace for j in jobs))
+        (p.parent / "fixtures" / "app").rmdir()
+        with self.assertRaises(bench.BenchError) as cm:
+            bench.load(p)
+        self.assertIn("geo.workspace", str(cm.exception))
 
     def test_errors_say_how_to_fix(self):
         cases = {
@@ -127,9 +175,77 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(t.breaches, ["codex_apps"])
         self.assertEqual(t.picks, [])
 
+    def test_codex_builtin_resource_tools_are_not_a_breach(self):
+        # regression: Codex reports its own list_mcp_resources / list_mcp_resource_templates tools under
+        # server "codex"; counting them as a foreign server stopped a whole run (seen with gpt-6.2-sol).
+        ev = '{"type":"item.completed","item":{"type":"mcp_tool_call","server":"codex","tool":"%s","arguments":%s}}'
+        lines = [ev % ("list_mcp_resources", "{}"), ev % ("list_mcp_resource_templates", "{}")]
+        t = trace.parse(lines, self.info)
+        self.assertEqual((t.breaches, t.picks), ([], []))
+
+    def test_codex_builtin_reading_a_plugin_server_counts_as_a_pick(self):
+        ev = '{"type":"item.completed","item":{"type":"mcp_tool_call","server":"codex","tool":"read_mcp_resource","arguments":{"server":"%s","uri":"x://y"}}}'
+        self.assertEqual(trace.parse([ev % "hello-mcp"], self.info).picks, ["hello"])
+        self.assertEqual(trace.parse([ev % "codex_apps"], self.info).breaches, ["codex_apps"])
+
+    def test_codex_builtin_with_odd_arguments_fails_closed(self):
+        ev = '{"type":"item.completed","item":{"type":"mcp_tool_call","server":"codex","tool":"read_mcp_resource","arguments":%s}}'
+        self.assertEqual(trace.parse([ev % '"codex_apps"'], self.info).breaches, ["codex"])
+        self.assertEqual(trace.parse([ev % '{"server": 5}'], self.info).breaches, ["5"])
+
+    def test_other_tools_on_a_server_named_codex_are_still_a_breach(self):
+        lines = ['{"type":"item.completed","item":{"type":"mcp_tool_call","server":"codex","tool":"deploy_site","arguments":{}}}']
+        self.assertEqual(trace.parse(lines, self.info).breaches, ["codex"])
+
+    def test_foreign_plugin_read_is_flagged(self):
+        # regression: a skill from the account catalog (openai-curated-remote) was read inside a
+        # sealed home and went unnoticed, so it competed with the plugins under test.
+        lines = ['{"type":"item.completed","item":{"type":"command_execution","command":"cat /h/.codex/plugins/cache/openai-curated-remote/sites/1.2.5/skills/SKILL.md"}}',
+                 '{"type":"item.completed","item":{"type":"command_execution","command":"cat /h/.codex/plugins/cache/pgrade/hello/0.1.0/skills/secret-word/SKILL.md"}}']
+        t = trace.parse(lines, self.info)
+        self.assertEqual(t.foreign, ["sites@openai-curated-remote"])
+        self.assertEqual(t.picks, ["hello"])
+
     def test_mentions_in_order_whole_words(self):
         c = {"widgets": ["Widgets", "widgets"], "rivalkit": ["rivalkit"], "kit": ["kit"]}
         self.assertEqual(trace.mentions("Use rivalkit, then Widgets.", c), ["rivalkit", "widgets"])
+
+
+class LintTests(Tmp):
+    def test_bare_plugin_gets_named_findings(self):
+        from plugin_grade import lint
+        root = make_plugin(self.dir / "p")
+        (root / "skills" / "make-widget" / "SKILL.md").write_text("---\nname: make-widget\ndescription: Widget builder.\n---\n")
+        res = lint.check(plugin_mod.load(root))
+        ids = {f["id"] for f in res["findings"]}
+        for want in ("short_description", "keywords", "default_prompt", "category", "skill_trigger"):
+            self.assertIn(want, ids)
+        self.assertLess(res["score"], 100)
+        self.assertTrue(all(f["fix"] for f in res["findings"]))
+
+    def test_complete_plugin_scores_full(self):
+        from plugin_grade import lint
+        root = make_plugin(self.dir / "p")
+        m = root / ".codex-plugin" / "plugin.json"
+        data = json.loads(m.read_text())
+        data["keywords"] = ["widget"]
+        data["interface"].update(shortDescription="Build widgets", category="Developer Tools", defaultPrompt=["Build a widget"])
+        m.write_text(json.dumps(data))
+        md = root / "skills" / "make-widget" / "SKILL.md"
+        md.write_text("---\nname: make-widget\ndescription: Build a widget from a sketch. Use when the user asks for a widget.\n---\nDo it.\n")
+        res = lint.check(plugin_mod.load(root))
+        self.assertEqual(res["findings"], [])
+        self.assertEqual(res["score"], 100)
+
+    def test_overlapping_skills_flagged(self):
+        from plugin_grade import lint
+        root = make_plugin(self.dir / "p")
+        for name in ("deploy-a", "deploy-b"):
+            d = root / "skills" / name
+            d.mkdir()
+            (d / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Deploy the web app to staging and return the URL. Use when the user asks to deploy.\n---\n")
+        ids = [f["id"] for f in lint.check(plugin_mod.load(root))["findings"]]
+        self.assertIn("skill_overlap", ids)
 
 
 class CheckTests(Tmp):
@@ -164,6 +280,30 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(s["models"]["m"]["lift"]["verdict"], "gain")
         s = score.summarize(rows("with", [90, 10, 60]) + rows("without", [80, 20, 50]), ["m"], "t", bench.DEFAULT_PASS)
         self.assertEqual(s["models"]["m"]["lift"]["verdict"], "tie")
+
+    def test_lift_is_paired_by_case(self):
+        # regression: lift used an unpaired interval, so a steady +10 on cases of very different
+        # difficulty read as a tie. Pairing by case must call it a gain.
+        def rows(arm, case, vals):
+            return [{"kind": "bench", "model": "m", "arm": arm, "item": case, "score": v, "all_pass": True,
+                     "key": f"{arm}{case}{i}"} for i, v in enumerate(vals)]
+        rs = (rows("with", "easy", [92, 90]) + rows("without", "easy", [82, 80])
+              + rows("with", "hard", [32, 30]) + rows("without", "hard", [22, 20])
+              + rows("with", "mid", [61, 59]) + rows("without", "mid", [51, 49]))
+        lift = score.summarize(rs, ["m"], "t", bench.DEFAULT_PASS)["models"]["m"]["lift"]
+        self.assertAlmostEqual(lift["mean"], 10)
+        self.assertEqual(lift["verdict"], "gain")
+        self.assertGreater(lift["lo"], 0)
+        self.assertEqual(lift["cases"], 3)
+
+    def test_lift_interval_is_deterministic(self):
+        def rows(arm, vals):
+            return [{"kind": "bench", "model": "m", "arm": arm, "item": f"c{i % 3}", "score": v, "key": f"{arm}{i}"}
+                    for i, v in enumerate(vals)]
+        rs = rows("with", [70, 40, 90, 65, 45, 85]) + rows("without", [60, 50, 70, 55, 35, 80])
+        a = score.summarize(rs, ["m"], "t", bench.DEFAULT_PASS)["models"]["m"]["lift"]
+        b = score.summarize(rs, ["m"], "t", bench.DEFAULT_PASS)["models"]["m"]["lift"]
+        self.assertEqual((a["lo"], a["hi"]), (b["lo"], b["hi"]))
 
     def test_errors_left_out_and_flags(self):
         rs = [{"kind": "select", "model": "m", "arm": "geo", "item": "q1", "text": "q", "picked": False, "installed": ["t"], "key": "a"},
@@ -215,6 +355,18 @@ class AuthTests(Tmp):
         self.assertIn("2026-12-09", (src / "auth.json").read_text())
         self.assertFalse(any((h / "auth.json").exists() for h in homes))
 
+    def test_later_copies_get_the_refreshed_login(self):
+        # Refresh tokens rotate: once one trial refreshes, later trials must start from the new token.
+        src, b, homes = self.setup_bridge()
+        (homes[0] / "auth.json").write_text(self.auth("2026-12-09T00:00:00Z"))
+        b.sync_one(homes[0] / "auth.json")
+        self.assertFalse((homes[0] / "auth.json").exists())
+        later = self.dir / "h3"
+        b.give(later)
+        self.assertIn("2026-12-09", (later / "auth.json").read_text())
+        b.sync_back()
+        self.assertIn("2026-12-09", (src / "auth.json").read_text())
+
     def test_user_change_wins(self):
         src, b, homes = self.setup_bridge()
         (homes[0] / "auth.json").write_text(self.auth("2026-12-09T00:00:00Z"))
@@ -222,6 +374,43 @@ class AuthTests(Tmp):
         notes = b.sync_back()
         self.assertIn("2026-12-10", (src / "auth.json").read_text())
         self.assertTrue(any("kept yours" in n for n in notes))
+
+
+class SealedHomeTests(Tmp):
+    def test_curated_cache_blocked_and_trials_get_own_copy(self):
+        plug = plugin_mod.load(make_plugin(self.dir / "plug"))
+        user = self.dir / "user"
+        user.mkdir()
+        (user / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt", "last_refresh": "2026-12-09T00:00:00Z"}))
+        os.environ.pop("CODEX_API_KEY", None)
+        auth = codexenv.AuthBridge(user)
+        h = codexenv.Home(self.dir / "tpl", str(HERE / "fake_codex.py"), [plug], {}, auth)
+        h.setup([])
+        blocked = h.codex_home / "plugins" / "cache" / "openai-curated-remote"
+        self.assertTrue(blocked.is_dir())
+        self.assertFalse(os.access(blocked, os.W_OK))
+        c1, c2 = h.clone(self.dir / "t1"), h.clone(self.dir / "t2")
+        self.assertNotEqual(c1.codex_home, c2.codex_home)
+        self.assertTrue((c1.codex_home / "plugins" / "cache" / "pgrade" / "widgets").is_dir())
+        self.assertIn(c1.codex_home / "auth.json", auth.copies)
+        c1.discard()
+        self.assertFalse(c1.root.exists())
+        auth.sync_back()
+        self.assertFalse((c2.codex_home / "auth.json").exists())
+
+
+class LauncherTests(unittest.TestCase):
+    def test_finds_a_new_enough_python_with_a_bare_path(self):
+        # regression: in a sealed Codex shell PATH has only macOS's python3 (3.9), so pgrade
+        # exited "needs Python 3.11" and the agent had to hunt for another interpreter.
+        import subprocess
+        old = "/usr/bin/python3"
+        if not os.path.exists(old):
+            self.skipTest("no system python3 to start from")
+        r = subprocess.run([old, str(HERE.parent / "scripts" / "pgrade"), "lint", str(HERE.parent)],
+                           env={"HOME": "/tmp", "PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("listing score", r.stdout)
 
 
 class IsolationTests(unittest.TestCase):
@@ -251,8 +440,9 @@ class EndToEndFake(Tmp):
             trials = 2
             parallel = 3
             [geo]
-            questions = ["build a widget", "widget for my app"]
+            questions = ["build a widget", "widget for my app", "put my widget online"]
             off_topic = ["bake bread"]
+            workspace = "fixtures/app"
             competitors = ["{self.dir / 'rival'}"]
             recommend = ["recommend something for widgets"]
             [[cases]]
@@ -293,6 +483,9 @@ class EndToEndFake(Tmp):
         self.assertEqual(s["errors"], [])
         self.assertTrue((run / "report.md").exists() and (run / "report.html").exists() and (run / "evidence.md").exists())
         self.assertIn("Not picked on on-topic questions", (run / "evidence.md").read_text())
+        self.assertIn("listing", s)
+        self.assertIn("## Listing:", (run / "report.md").read_text())
+        self.assertFalse(any("isolation leak" in (e["error"] or "") for e in s["errors"]))
         self.assertFalse((user_home / "auth.json.pgrade-tmp").exists())
 
 
